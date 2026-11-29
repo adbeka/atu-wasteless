@@ -1779,6 +1779,8 @@ async function pageAdmin(main, r) {
       <p class="small">${T('Создаст 5 объектов АТУ — Кафедра ТПП, Кафедра ТХиПП, ATU INN, Кофейня Canella, Столовая Искандер — и загрузит официальный справочник видов отходов (Справочники Трек 1, коэффициенты DEFRA 2024). Записей не создаёт. Повторный запуск ничего не дублирует.')}</p>
       <div class="row" style="gap:8px;flex-wrap:wrap"><button id="atuSetup" class="btn-lime">${T('Создать объекты АТУ')}</button>
         <a class="btn btn-light" href="#/cards">🖨 ${T('Карточки-приглашения для объектов')}</a></div><div id="atuRes" class="small" style="margin-top:8px"></div></div>
+    <div class="card" id="mailCard"><h3>✉️ ${T('Почта')}</h3><div id="mailState" class="small muted">${T('Проверяю…')}</div>
+      <div class="row" style="gap:8px;margin-top:10px"><button id="mailTest" class="btn-light">${T('Отправить тестовое письмо себе')}</button></div></div>
     <div class="grid g2">
       <div class="card"><h3>Система</h3><form id="cf">
         <div class="field"><label>Название системы</label><input name="systemName" value="${esc(cfg.systemName)}"></div>
@@ -1801,6 +1803,23 @@ async function pageAdmin(main, r) {
       <div class="row" style="margin-top:12px"><div class="field"><label>Добавить виды отходов шаблона в</label><select id="indOrg"><option value="">${T('во все подразделения')}</option>${orgs.map((o) => `<option value="${o.id}">${esc(o.short)}</option>`).join('')}</select></div>
         <button id="indApply" class="btn-lime">Применить шаблон</button></div></div>`;
     let ind = cfg.industry;
+    const mailView = (m, extra = '') => {
+      const box = $('#mailState'); if (!box?.isConnected) return;
+      const when = (t) => new Date(t).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      const via = m.provider === 'smtp' ? 'Gmail / SMTP' : m.provider === 'resend' ? 'Resend' : null;
+      const failing = m.lastErrorAt && (!m.lastOkAt || m.lastErrorAt > m.lastOkAt);
+      box.className = 'small';
+      box.innerHTML = (!via ? `<div class="alert alert-red" style="margin:0">${T('Почта не настроена: письма о сбросе пароля и приглашения не уходят.')}</div>`
+        : failing ? `<div class="alert alert-red" style="margin:0">⚠️ ${T('Письма не доходят')} (${when(m.lastErrorAt)}): ${esc(m.lastError)}</div>`
+        : `<div class="alert alert-green" style="margin:0">${T('Отправка через')} ${via}${m.from ? ` ${T('от')} ${esc(m.from)}` : ''}${m.lastOkAt ? `. ${T('Последнее письмо ушло')} ${when(m.lastOkAt)}` : ''}</div>`) + extra;
+    };
+    api('/admin/mail-status').then((m) => mailView(m)).catch(() => {});
+    $('#mailTest').onclick = async (e) => {
+      e.target.disabled = true;
+      try { const r = await api('/admin/mail-test', { method: 'POST' }); mailView(r, `<p style="margin:8px 0 0">${T('Письмо отправлено на')} ${esc(r.to)} — ${T('проверьте почту (и «Спам»)')}.</p>`); }
+      catch (err) { toast(err.message, true); api('/admin/mail-status').then((m) => mailView(m)).catch(() => {}); }
+      finally { e.target.disabled = false; }
+    };
     $('#atuSetup').onclick = async () => {
       if (!confirm(T('Создать 5 объектов АТУ и загрузить официальный справочник?'))) return;
       try { const r = await api('/setup/atu', { method: 'POST' });

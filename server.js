@@ -134,7 +134,7 @@ const attempts = new Map();
 function tooMany(key) {
   const now = Date.now(); const a = (attempts.get(key) || []).filter((t) => now - t < 15 * 60e3);
   attempts.set(key, a);
-  const LIMITS = { mail: 8, reg: 10, forgot: 3, forgotip: 20, verify: 3 }; // писем — не чаще 3 за 15 минут
+  const LIMITS = { mail: 8, reg: 10, forgot: 3, forgotip: 20, verify: 3, mailtest: 5 }; // писем — не чаще 3 за 15 минут
   return a.length >= (LIMITS[key.split(':')[0]] ?? 40);
 }
 const DUMMY_HASH = hashPassword(crypto.randomBytes(12).toString('hex'));
@@ -1170,6 +1170,19 @@ setInterval(() => {
   if (now.getUTCHours() === 3 && backupDay !== day && !process.env.NO_BACKUP) { backupDay = day; runBackup('ежедневная'); }
 }, 5 * 60e3).unref();
 // состояние копий — только владельцу платформы
+// почта: состояние доставки и тестовое письмо себе (сбои отправки иначе молча теряются в логах)
+app.get('/api/admin/mail-status', auth('admin'), (_req, res) => res.json(MAIL.info()));
+app.post('/api/admin/mail-test', auth('admin'), async (req, res) => {
+  if (!MAIL.enabled()) return bad(res, 'Почта не настроена на сервере: задайте SMTP_USER и SMTP_PASS (или RESEND_API_KEY)');
+  if (!realEmail(req.user.email)) return bad(res, 'Сначала укажите свой e-mail в профиле');
+  if (tooMany('mailtest:' + req.user.id)) return bad(res, 'Слишком часто — попробуйте через 15 минут', 429);
+  failAttempt('mailtest:' + req.user.id);
+  try {
+    await MAIL.send({ to: req.user.email, subject: 'Wasteless: тестовое письмо', text: `${req.user.full_name}, почта Wasteless работает. Письма о сбросе пароля и приглашения будут доходить.`,
+      html: `<p>${String(req.user.full_name).replace(/[&<>"]/g, '')}, почта Wasteless работает ✅</p><p>Письма о сбросе пароля, подтверждении адреса и приглашения сотрудникам будут доходить.</p>` });
+    res.json({ ok: true, to: req.user.email, ...MAIL.info() });
+  } catch (e) { res.status(502).json({ error: e.message, ...MAIL.info() }); }
+});
 app.get('/api/admin/backup-status', auth('admin'), platformOnly, async (_req, res) => res.json({ ...BACKUP, recipients: BOT.backupChats ? (await BOT.backupChats()).length : 0 }));
 app.post('/api/admin/backup-now', auth('admin'), platformOnly, async (_req, res) => { await runBackup('по запросу'); res.json(BACKUP); });
 
