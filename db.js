@@ -133,6 +133,10 @@ CREATE TABLE IF NOT EXISTS users (
   tg_chat_id TEXT,
   lang TEXT NOT NULL DEFAULT 'ru',
   email_verified INTEGER NOT NULL DEFAULT 0,
+  totp_secret TEXT,                    -- секрет 2FA, зашифрован (twofa.seal)
+  totp_enabled INTEGER NOT NULL DEFAULT 0,
+  totp_recovery TEXT,                  -- JSON: хэши резервных кодов
+  totp_last_step INTEGER NOT NULL DEFAULT -1,
   created_at TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -299,6 +303,10 @@ function init() {
     for (const stmt of impl.ddl(SCHEMA).split(';').map((x) => x.trim()).filter(Boolean)) await impl.exec(stmt);
     // миграции для уже созданных баз
     await impl.addColumn('users', 'email_verified INTEGER NOT NULL DEFAULT 0');
+    await impl.addColumn('users', 'totp_secret TEXT');
+    await impl.addColumn('users', 'totp_enabled INTEGER NOT NULL DEFAULT 0');
+    await impl.addColumn('users', 'totp_recovery TEXT');
+    await impl.addColumn('users', 'totp_last_step INTEGER NOT NULL DEFAULT -1');
   })();
   return ready;
 }

@@ -24,6 +24,7 @@ const REF = require('./reference');
 const ACC = require('./accounts');
 const MAIL = require('./mailer');
 const SEC = require('./security');
+const TFA = require('./twofa');
 
 const PORT = Number(process.env.PORT || 3000);
 const UPLOADS = process.env.UPLOADS_DIR || path.join(__dirname, 'data', 'uploads');
@@ -75,7 +76,7 @@ function parseCookies(req) {
     const i = c.indexOf('='); return [c.slice(0, i).trim(), decodeURIComponent(c.slice(i + 1))];
   }));
 }
-const loadUser = (where, ...p) => db.prepare(`SELECT u.id, u.full_name, u.email, u.role, u.org_id, u.lang, u.tenant_id, u.tg_chat_id, u.email_verified,
+const loadUser = (where, ...p) => db.prepare(`SELECT u.id, u.full_name, u.email, u.role, u.org_id, u.lang, u.tenant_id, u.tg_chat_id, u.email_verified, u.totp_enabled,
     o.name org_name, o.short org_short, t.kind tenant_kind, t.name tenant_name
   FROM users u JOIN tenants t ON t.id = u.tenant_id LEFT JOIN organizations o ON o.id = u.org_id WHERE ${where}`).get(...p);
 app.use(async (req, _res, next) => {
@@ -93,6 +94,17 @@ app.use(async (req, _res, next) => {
   } catch (e) { next(e); }
 });
 app.use(SEC.rateLimit);     // частота запросов: IP, ИИ и фото на пользователя
+const TFA_ALLOWED = /^\/api\/(me(\/.*)?|2fa\/.*|logout|config|telegram\/status)$/;
+app.use(async (req, res, next) => {
+  try {
+    const u = req.user;
+    if (u && u.role === 'admin' && !u.totp_enabled && !u.demo && req.path.startsWith('/api/') && !TFA_ALLOWED.test(req.path)) {
+      const r = await db.prepare("SELECT value FROM settings WHERE tenant_id=? AND key='require2faAdmins'").get(u.tenant_id);
+      if (r && (r.value === '1' || r.value === 'true')) return bad(res, 'Администраторам этой компании нужно включить двухфакторный вход: Профиль → «Двухфакторный вход».', 403, { need2fa: true });
+    }
+    next();
+  } catch (e) { next(e); }
+});
 // роль 'resp' в списке пропускает и личный аккаунт: у обоих одинаковый сценарий ввода
 const auth = (...roles) => (req, res, next) => {
   if (!req.user) return res.status(401).json({ error: 'Требуется вход в систему' });
@@ -137,8 +149,85 @@ app.post('/api/login', async (req, res) => {
   // для несуществующего адреса тоже считаем хэш — по времени ответа нельзя узнать, есть ли такой пользователь
   if (!u) checkPassword(String(req.body?.password || ''), DUMMY_HASH);
   if (!u || !checkPassword(String(req.body?.password || ''), u.pass_hash)) { failAttempt(kIp); failAttempt(kMail); return bad(res, 'Неверный e-mail или пароль', 401); }
+  if (u.totp_enabled) return res.json({ otp: true, ticket: otpTicket(u.id, 'password') }); // пароль верный — нужен код из приложения
   await startSession(res, u.id, req);
   res.json({ ok: true });
+});
+// ---------- двухфакторный вход (TOTP) ----------
+// После пароля (или Telegram) выдаём одноразовый «билет» на 5 минут; сессия — только после верного кода.
+const otpTickets = new Map(); // ticket -> { userId, exp, tries, via }
+function otpTicket(userId, via) {
+  const t = crypto.randomBytes(24).toString('base64url');
+  otpTickets.set(t, { userId, exp: Date.now() + 5 * 60e3, tries: 0, via });
+  return t;
+}
+setInterval(() => { const now = Date.now(); for (const [k, v] of otpTickets) if (v.exp < now) otpTickets.delete(k); }, 60e3).unref();
+// проверка кода из приложения или резервного кода; при успехе запоминает шаг (повтор кода не пройдёт)
+async function checkSecondFactor(userId, code) {
+  const u = await db.prepare('SELECT totp_secret, totp_recovery, totp_last_step FROM users WHERE id=?').get(userId);
+  const secret = TFA.open(u?.totp_secret);
+  if (!secret) return false;
+  const c = String(code || '').trim();
+  const s = TFA.verify(secret, c, u.totp_last_step);
+  if (s !== null) { await db.prepare('UPDATE users SET totp_last_step=? WHERE id=?').run(s, userId); return true; }
+  const left = /[a-f0-9]{4}-?[a-f0-9]{4}/i.test(c) ? TFA.useRecovery(JSON.parse(u.totp_recovery || '[]'), c) : null;
+  if (left) { await db.prepare('UPDATE users SET totp_recovery=? WHERE id=?').run(JSON.stringify(left), userId); return { recovery: true, left: left.length }; }
+  return false;
+}
+app.post('/api/login/otp', async (req, res) => {
+  const tk = otpTickets.get(String(req.body?.ticket || ''));
+  if (!tk || tk.exp < Date.now()) return bad(res, 'Время на ввод кода истекло — войдите заново', 401, { expired: true });
+  if (++tk.tries > 5) { otpTickets.delete(req.body.ticket); return bad(res, 'Слишком много неверных кодов — войдите заново', 429, { expired: true }); }
+  const ok = await checkSecondFactor(tk.userId, req.body?.code);
+  if (!ok) return bad(res, 'Неверный код. Проверьте время на телефоне или используйте резервный код.', 401);
+  otpTickets.delete(req.body.ticket);
+  await startSession(res, tk.userId, req);
+  res.json({ ok: true, ...(ok.recovery ? { recoveryLeft: ok.left } : {}) });
+});
+// настройка: секрет создаётся, но 2FA включается только после первого верного кода
+app.post('/api/2fa/setup', async (req, res) => {
+  if (!req.user) return bad(res, 'Требуется вход в систему', 401);
+  if (req.user.demo) return bad(res, 'В демо 2FA не настраивается', 403);
+  if (req.user.totp_enabled) return bad(res, 'Двухфакторный вход уже включён');
+  const secret = TFA.newSecret();
+  await db.prepare('UPDATE users SET totp_secret=?, totp_last_step=-1 WHERE id=?').run(TFA.seal(secret), req.user.id);
+  const url = TFA.otpauthUrl(secret, req.user.email);
+  res.json({ secret: secret.replace(/(.{4})/g, '$1 ').trim(), otpauth: url, qr: await QRCode.toDataURL(url, { width: 240, margin: 1 }) });
+});
+app.post('/api/2fa/enable', async (req, res) => {
+  if (!req.user) return bad(res, 'Требуется вход в систему', 401);
+  const u = await db.prepare('SELECT totp_secret, totp_enabled FROM users WHERE id=?').get(req.user.id);
+  const secret = TFA.open(u.totp_secret);
+  if (!secret || u.totp_enabled) return bad(res, 'Сначала начните настройку заново');
+  const s = TFA.verify(secret, req.body?.code);
+  if (s === null) return bad(res, 'Код не подошёл. Проверьте, что время на телефоне выставлено автоматически.');
+  const rc = TFA.newRecoveryCodes();
+  await db.prepare('UPDATE users SET totp_enabled=1, totp_last_step=?, totp_recovery=? WHERE id=?').run(s, JSON.stringify(rc.hashes), req.user.id);
+  await db.prepare('DELETE FROM sessions WHERE user_id=? AND token<>?').run(req.user.id, parseCookies(req).sid || ''); // другие устройства — войти заново с кодом
+  res.json({ ok: true, recoveryCodes: rc.codes });
+});
+app.post('/api/2fa/disable', async (req, res) => {
+  if (!req.user) return bad(res, 'Требуется вход в систему', 401);
+  const u = await db.prepare('SELECT pass_hash, totp_enabled FROM users WHERE id=?').get(req.user.id);
+  if (!u.totp_enabled) return bad(res, 'Двухфакторный вход и так выключен');
+  if (req.user.role === 'admin' && (await REF.getSettings(T(req))).require2faAdmins) return bad(res, 'В вашей компании 2FA обязательна для администраторов');
+  if (!checkPassword(String(req.body?.password || ''), u.pass_hash)) return bad(res, 'Неверный пароль');
+  if (!(await checkSecondFactor(req.user.id, req.body?.code))) return bad(res, 'Неверный код');
+  await db.prepare("UPDATE users SET totp_enabled=0, totp_secret=NULL, totp_recovery=NULL, totp_last_step=-1 WHERE id=?").run(req.user.id);
+  res.json({ ok: true });
+});
+app.post('/api/2fa/recovery', async (req, res) => {
+  if (!req.user?.totp_enabled) return bad(res, 'Сначала включите двухфакторный вход');
+  if (!(await checkSecondFactor(req.user.id, req.body?.code))) return bad(res, 'Неверный код');
+  const rc = TFA.newRecoveryCodes();
+  await db.prepare('UPDATE users SET totp_recovery=? WHERE id=?').run(JSON.stringify(rc.hashes), req.user.id);
+  res.json({ recoveryCodes: rc.codes });
+});
+app.get('/api/2fa/status', async (req, res) => {
+  if (!req.user) return bad(res, 'Требуется вход в систему', 401);
+  const u = await db.prepare('SELECT totp_enabled, totp_recovery FROM users WHERE id=?').get(req.user.id);
+  res.json({ enabled: !!u.totp_enabled, recoveryLeft: u.totp_enabled ? JSON.parse(u.totp_recovery || '[]').length : 0,
+    required: req.user.role === 'admin' && (await REF.getSettings(T(req))).require2faAdmins });
 });
 app.post('/api/logout', async (req, res) => {
   const sid = parseCookies(req).sid;
@@ -189,6 +278,8 @@ app.post('/api/password/reset', async (req, res) => {
   if (!t) return bad(res, 'Ссылка устарела или уже использована — запросите новую');
   await db.prepare('UPDATE users SET pass_hash=?, email_verified=1 WHERE id=? AND lower(email)=lower(?)').run(hashPassword(req.body.password), t.user_id, t.email);
   await db.prepare('DELETE FROM sessions WHERE user_id=?').run(t.user_id);
+  const tf = await db.prepare('SELECT totp_enabled FROM users WHERE id=?').get(t.user_id);
+  if (tf?.totp_enabled) return res.json({ ok: true, otp: true, ticket: otpTicket(t.user_id, 'reset') }); // пароль сменён, вход — только с кодом
   await startSession(res, t.user_id, req);
   res.json({ ok: true });
 });
@@ -241,7 +332,7 @@ app.post('/api/demo', async (req, res) => {
   await startSession(res, u.id, req);
   res.json({ ok: true });
 });
-app.get('/api/me', (req, res) => res.json({ user: req.user ? { ...req.user, tg_chat_id: undefined, tg_linked: !!req.user.tg_chat_id } : null }));
+app.get('/api/me', (req, res) => res.json({ user: req.user ? { ...req.user, tg_chat_id: undefined, tg_linked: !!req.user.tg_chat_id, totp_enabled: !!req.user.totp_enabled } : null }));
 app.put('/api/me/lang', auth(), async (req, res) => {
   const lang = req.body?.lang === 'kz' ? 'kz' : 'ru';
   await db.prepare('UPDATE users SET lang=? WHERE id=?').run(lang, req.user.id);
@@ -355,7 +446,14 @@ app.put('/api/methods/:id', auth('admin'), platformOnly, async (req, res) => {
 
 // ---------- настройки компании, справочники, отраслевые шаблоны ----------
 app.get('/api/config', async (req, res) => res.json({ ...(await REF.getSettings(req.user?.tenant_id)), bot: BOT.state.username || null, mail: MAIL.enabled() }));
-app.put('/api/config', auth('admin'), async (req, res) => { await REF.setSettings(T(req), req.body || {}); res.json(await REF.getSettings(T(req))); });
+app.put('/api/config', auth('admin'), async (req, res) => {
+  const b = { ...(req.body || {}) };
+  if (b.require2faAdmins != null) {
+    b.require2faAdmins = b.require2faAdmins === true || b.require2faAdmins === '1' || b.require2faAdmins === 'true' ? '1' : '0';
+    if (b.require2faAdmins === '1' && !req.user.totp_enabled) return bad(res, 'Сначала включите двухфакторный вход у себя (Профиль), потом требуйте его от других');
+  }
+  await REF.setSettings(T(req), b); res.json(await REF.getSettings(T(req)));
+});
 app.post('/api/reference/import', auth('admin'), async (req, res) => {
   const m = /^data:[^;]*;base64,(.+)$/.exec(String(req.body?.file || ''));
   if (!m) return bad(res, 'Приложите файл .xlsx');
@@ -432,7 +530,7 @@ async function checkRoleOrg(req, role, orgId) {
   return null;
 }
 app.get('/api/users', auth('admin'), async (req, res) => res.json(await db.prepare(`SELECT u.id, u.full_name, u.email, u.role, u.org_id, u.active, u.created_at, o.short org_short,
-  CASE WHEN u.tg_chat_id IS NULL THEN 0 ELSE 1 END tg
+  CASE WHEN u.tg_chat_id IS NULL THEN 0 ELSE 1 END tg, u.totp_enabled tfa
   FROM users u LEFT JOIN organizations o ON o.id=u.org_id WHERE u.tenant_id=? ORDER BY u.role, u.id`).all(T(req))));
 app.post('/api/users', auth('admin'), async (req, res) => {
   const { full_name, email, password, role, org_id } = req.body || {};
@@ -459,6 +557,15 @@ app.put('/api/users/:id', auth('admin'), async (req, res) => {
   await db.prepare('UPDATE users SET full_name=?, role=?, org_id=?, active=? WHERE id=?').run(n.full_name, n.role, n.role === 'resp' ? +n.org_id : null, n.active ? 1 : 0, u.id);
   if (req.body.password) await db.prepare('UPDATE users SET pass_hash=? WHERE id=?').run(hashPassword(req.body.password), u.id);
   if (!n.active || req.body.password) await db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id);
+  res.json({ ok: true });
+});
+// сотрудник потерял телефон и резервные коды — администратор компании сбрасывает 2FA (себе — нельзя)
+app.post('/api/users/:id/reset-2fa', auth('admin'), async (req, res) => {
+  if (+req.params.id === req.user.id) return bad(res, 'Свою 2FA сбросить нельзя — используйте резервный код или попросите другого администратора');
+  const u = await db.prepare('SELECT id FROM users WHERE id=? AND tenant_id=?').get(+req.params.id, T(req));
+  if (!u) return bad(res, 'Не найдено', 404);
+  await db.prepare("UPDATE users SET totp_enabled=0, totp_secret=NULL, totp_recovery=NULL, totp_last_step=-1 WHERE id=?").run(u.id);
+  await db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id);
   res.json({ ok: true });
 });
 app.get('/api/invites', auth('admin'), async (req, res) => {
@@ -827,6 +934,8 @@ app.post('/api/telegram/webapp-login', async (req, res) => {
     } catch (e) { return accountErr(res, e); }
   }
   if (!u) return bad(res, 'Этот Telegram ещё не привязан к аккаунту.', 403, { needLink: true, tgName: tgUser.first_name || '' });
+  const tf = await db.prepare('SELECT totp_enabled FROM users WHERE id=?').get(u.id);
+  if (tf?.totp_enabled) return res.json({ otp: true, ticket: otpTicket(u.id, 'telegram') });
   await startSession(res, u.id, req);
   res.json({ ok: true });
 });

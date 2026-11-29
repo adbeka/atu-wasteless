@@ -375,3 +375,8 @@ input.need { border-color: var(--amber) !important; background: var(--amber-soft
 .atu-logo { display: block; width: auto; max-width: 100%; }
 .pilot-chip { display: inline-flex; align-items: center; gap: 10px; background: #fff; border-radius: 14px; padding: 8px 14px; color: var(--muted); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; align-self: flex-start; }
 .side-atu { background: #fff; border-radius: 10px; padding: 6px 10px; margin: 0 12px 6px; display: flex; justify-content: center; }
+
+/* двухфакторный вход */
+.tfa-setup { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; } .tfa-setup img { border: 1px solid var(--line); border-radius: 10px; }
+.tfa-key { display: inline-block; font-size: 14px; letter-spacing: 1px; background: var(--surface-2); padding: 6px 8px; border-radius: 8px; word-break: break-all; max-width: 260px; }
+.rc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; } .rc-grid code { background: var(--surface-2); padding: 6px 8px; border-radius: 8px; text-align: center; font-size: 14px; }

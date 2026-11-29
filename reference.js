@@ -141,12 +141,13 @@ async function getSettings(tenantId) {
     company: s.company || tn?.name || '',
     orgLabel: s.orgLabel || INDUSTRIES[ind].orgLabel, orgsLabel: s.orgsLabel || INDUSTRIES[ind].orgsLabel,
     cupDiscountKzt: Number(s.cupDiscountKzt ?? 100), // скидка в кофейне за свою кружку, ₸
+    require2faAdmins: s.require2faAdmins === '1' || s.require2faAdmins === 'true', // администраторы компании обязаны включить 2FA
     industries: Object.entries(INDUSTRIES).filter(([, v]) => !v.personal).map(([k, v]) => ({ key: k, label: v.label, example: v.example, orgLabel: v.orgLabel })),
   };
 }
 async function setSettings(tenantId, b) {
   const up = db.prepare('INSERT INTO settings (tenant_id, key, value) VALUES (?,?,?) ON CONFLICT(tenant_id, key) DO UPDATE SET value=excluded.value');
-  for (const k of ['systemName', 'company', 'orgLabel', 'orgsLabel', 'industry', 'cupDiscountKzt']) if (b[k] != null) await up.run(+tenantId, k, String(b[k]).slice(0, 120));
+  for (const k of ['systemName', 'company', 'orgLabel', 'orgsLabel', 'industry', 'cupDiscountKzt', 'require2faAdmins']) if (b[k] != null) await up.run(+tenantId, k, String(b[k]).slice(0, 120));
   if (b.industry && INDUSTRIES[b.industry] && b.resetLabels) { await up.run(+tenantId, 'orgLabel', INDUSTRIES[b.industry].orgLabel); await up.run(+tenantId, 'orgsLabel', INDUSTRIES[b.industry].orgsLabel); }
   if (b.company) await db.prepare('UPDATE tenants SET name=? WHERE id=?').run(String(b.company).slice(0, 120), +tenantId);
 }

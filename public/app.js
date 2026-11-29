@@ -369,7 +369,9 @@ async function route() {
   const TG = window.Telegram?.WebApp;
   if (!S.user && TG?.initData && !S.tgTried) {
     S.tgTried = true;
-    try { await api('/telegram/webapp-login', { method: 'POST', body: { initData: TG.initData } }); S.user = (await api('/me')).user; S.cfg = await api('/config'); }
+    try { const res = await api('/telegram/webapp-login', { method: 'POST', body: { initData: TG.initData } });
+      if (res.otp) return renderOtp(res.ticket, r);
+      S.user = (await api('/me')).user; S.cfg = await api('/config'); }
     catch (e) { if (e.data?.needLink) { S.tgInfo = e.data; } else toast(e.message, true); }
   }
   if (!S.user && S.tgInfo && !S.tgSkip && !['login', 'register', 'eco'].includes(r.page)) return renderTgWelcome(S.tgInfo);
@@ -392,7 +394,9 @@ async function route() {
   const fn = pages[r.page];
   const allowed = NAV[S.user.role].some(([k]) => k === r.page || (r.page === 'report' && ['reports', 'my-reports'].includes(k))) || (r.page === 'cards' && S.user.role === 'admin');
   if (!fn || !allowed) { main.innerHTML = `<div class="card">${T('Страница не найдена')}</div>`; return; }
-  try { await fn(main, r); animateIn(main); } catch (e) { main.innerHTML = `<div class="alert alert-red">${esc(e.message)}</div>`; if (e.status === 401) { S.user = null; route(); } }
+  try { await fn(main, r); animateIn(main); } catch (e) {
+    if (e.data?.need2fa && r.page !== 'profile') { toast(e.message, true); return go('/profile'); }
+    main.innerHTML = `<div class="alert alert-red">${esc(e.message)}</div>`; if (e.status === 401) { S.user = null; route(); } }
 }
 window.addEventListener('hashchange', route);
 // кнопки печати (без встроенных обработчиков — их запрещает политика безопасности CSP)
@@ -488,6 +492,7 @@ function shell(page) {
       <header class="topbar"><div class="brand">${LOGO}<div><b>${esc(S.user.role === 'personal' ? 'Wasteless' : S.user.org_short || S.cfg.systemName)}</b></div></div>
         ${lang(true)}<a class="btn-ghost-light" href="#/profile" title="${T('Профиль')}" style="display:inline-flex;align-items:center;padding:8px">${icon('user')}</a><button class="btn-ghost-light" data-logout title="${T('Выйти')}">${icon('out')}</button></header>
       ${S.cfg.mail && !S.user.demo && !S.user.email_verified && !/@telegram\.wasteless$/.test(S.user.email) && !S.verifyHidden ? `<div class="verify-bar">✉️ ${T('Подтвердите e-mail')} <b>${esc(S.user.email)}</b> — ${T('ссылка в письме.')} <a href="#" id="vResend">${T('Отправить ещё раз')}</a> <button class="icon-btn" id="vHide" title="${T('Скрыть')}">✕</button></div>` : ''}
+      ${S.user.role === 'admin' && !S.user.demo && !S.user.totp_enabled && page !== 'profile' ? `<div class="verify-bar">🔐 ${T('Защитите аккаунт администратора:')} <a href="#/profile">${T('включите двухфакторный вход')}</a></div>` : ''}
       ${S.user.demo ? `<div class="demo-bar">👀 ${T('Демо-режим: только просмотр.')} <a href="#" id="demoReg">${T('Создать свой аккаунт бесплатно')} →</a></div>` : ''}
       <main></main>
     </div>
@@ -599,7 +604,9 @@ async function renderLogin(r, tab = r.page === 'register' ? 'register' : 'login'
   animateLogin();
   $('#lf').onsubmit = async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
-    try { await api('/login', { method: 'POST', body: { email: f.get('email'), password: f.get('password') } }); await afterAuth(r); }
+    try { const res = await api('/login', { method: 'POST', body: { email: f.get('email'), password: f.get('password') } });
+      if (res.otp) return renderOtp(res.ticket, r);
+      await afterAuth(r); }
     catch (err) { toast(err.message, true); }
   };
   $('#rf').onsubmit = async (e) => {
@@ -632,6 +639,28 @@ async function renderLogin(r, tab = r.page === 'register' ? 'register' : 'login'
 }
 const renderRegister = (r) => renderLogin(r, 'register');
 
+// второй шаг входа: 6 цифр из приложения-аутентификатора или резервный код
+function renderOtp(ticket, r) {
+  $('#app').innerHTML = authShell(`<div class="card login-panel">
+    <h2>🔐 ${T('Код подтверждения')}</h2>
+    <p class="small muted">${T('Откройте приложение-аутентификатор (Google Authenticator, Microsoft Authenticator…) и введите 6 цифр для Wasteless.')}</p>
+    <form id="of"><div class="field"><input name="code" id="otpCode" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="123 456" required
+      style="font-size:28px;letter-spacing:6px;text-align:center;font-weight:800"></div>
+      <button class="btn-lg">${T('Войти')}</button></form>
+    <p class="small muted" style="margin-top:12px">${T('Нет телефона? Введите один из резервных кодов (вида 4f2a-91c7). Потеряли и их — попросите администратора компании сбросить 2FA.')}</p>
+    <p class="small" style="text-align:center"><a href="#/login" id="otpBack">← ${T('Назад')}</a></p></div>`);
+  $('#otpCode').focus();
+  $('#otpBack').onclick = (e) => { e.preventDefault(); S.tgSkip = true; renderLogin(r || { q: {} }); };
+  $('#of').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api('/login/otp', { method: 'POST', body: { ticket, code: new FormData(e.target).get('code') } });
+      if (res.recoveryLeft != null) toast(`${T('Использован резервный код. Осталось')}: ${res.recoveryLeft}`, res.recoveryLeft < 3);
+      history.replaceState(null, '', '#/'); await afterAuth(r);
+    } catch (err) { toast(err.message, true); if (err.data?.expired) renderLogin(r || { q: {} }); else { $('#otpCode').value = ''; $('#otpCode').focus(); } }
+  };
+}
+
 // сброс пароля по ссылке из письма: #/reset?token=...
 function renderReset(r) {
   $('#app').innerHTML = authShell(`<div class="card login-panel"><h2>${T('Новый пароль')}</h2>
@@ -639,8 +668,10 @@ function renderReset(r) {
   bindEyes(); animateLogin();
   $('#rs').onsubmit = async (e) => {
     e.preventDefault();
-    try { await api('/password/reset', { method: 'POST', body: { token: r.q.token, password: new FormData(e.target).get('password') } });
-      history.replaceState(null, '', '#/'); toast(T('Пароль изменён')); await afterAuth(); }
+    try { const res = await api('/password/reset', { method: 'POST', body: { token: r.q.token, password: new FormData(e.target).get('password') } });
+      toast(T('Пароль изменён'));
+      if (res.otp) return renderOtp(res.ticket, { q: {} });
+      history.replaceState(null, '', '#/'); await afterAuth(); }
     catch (err) { toast(err.message, true); }
   };
 }
@@ -733,6 +764,63 @@ async function pageCards(main) {
   });
 }
 
+// ---------- двухфакторный вход: карточка в профиле ----------
+const recoveryHtml = (codes) => `<div class="alert alert-amber" style="margin:10px 0"><b>${T('Резервные коды — сохраните их сейчас.')}</b> ${T('Каждый срабатывает один раз, если нет телефона. Больше они не покажутся.')}</div>
+  <div class="rc-grid">${codes.map((c) => `<code>${esc(c)}</code>`).join('')}</div>
+  <div class="row" style="gap:8px;margin-top:10px"><button type="button" id="rcCopy" class="btn-light">${T('Копировать')}</button><button type="button" data-print class="btn-light">${T('Печать')}</button></div>`;
+async function tfaCard(el) {
+  let st; try { st = await api('/2fa/status'); } catch { return; }
+  if (!el.isConnected) return;
+  const copyCodes = (codes) => { const b = $('#rcCopy', el); if (b) b.onclick = async () => { try { await navigator.clipboard.writeText(codes.join('\n')); toast(T('Коды скопированы')); } catch { prompt(T('Скопируйте коды'), codes.join(' ')); } }; };
+  if (!st.enabled) {
+    el.innerHTML = `<h3>🔐 ${T('Двухфакторный вход')} <span class="badge warn">${T('выключен')}</span></h3>
+      <p class="small">${T('После пароля система спросит 6-значный код из приложения на телефоне. Даже если пароль украдут, без телефона в аккаунт не войти.')}${st.required ? ` <b>${T('Для администраторов вашей компании это обязательно.')}</b>` : ''}</p>
+      <button id="tfaStart">${T('Включить')}</button><div id="tfaSetup"></div>`;
+    $('#tfaStart', el).onclick = async () => {
+      try {
+        const r = await api('/2fa/setup', { method: 'POST' });
+        $('#tfaStart', el).remove();
+        $('#tfaSetup', el).innerHTML = `<ol class="small" style="padding-left:18px">
+            <li>${T('Установите Google Authenticator или Microsoft Authenticator.')}</li>
+            <li>${T('Отсканируйте QR-код (или введите ключ вручную).')}</li>
+            <li>${T('Введите 6 цифр, которые покажет приложение.')}</li></ol>
+          <div class="tfa-setup"><img src="${r.qr}" alt="QR" width="180" height="180"><div><div class="small muted">${T('Ключ')}</div><code class="tfa-key">${esc(r.secret)}</code></div></div>
+          <form id="tfaEn" class="row" style="gap:8px;align-items:flex-end;margin-top:10px"><div class="field" style="margin:0"><label>${T('Код из приложения')}</label>
+            <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" required style="width:140px;letter-spacing:3px"></div><button>${T('Подтвердить')}</button></form>`;
+        $('#tfaEn', el).onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            const res = await api('/2fa/enable', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
+            S.user.totp_enabled = true; toast(T('Двухфакторный вход включён'));
+            el.innerHTML = `<h3>🔐 ${T('Двухфакторный вход')} <span class="badge good">${T('включён')}</span></h3>${recoveryHtml(res.recoveryCodes)}
+              <p class="small muted">${T('На других устройствах нужно войти заново — уже с кодом.')}</p><button type="button" id="tfaDone">${T('Я сохранил коды')}</button>`;
+            copyCodes(res.recoveryCodes);
+            $('#tfaDone', el).onclick = () => route();
+          } catch (err) { toast(err.message, true); }
+        };
+      } catch (err) { toast(err.message, true); }
+    };
+    return;
+  }
+  el.innerHTML = `<h3>🔐 ${T('Двухфакторный вход')} <span class="badge good">${T('включён')}</span></h3>
+    <p class="small">${T('Резервных кодов осталось')}: <b>${st.recoveryLeft}</b>${st.recoveryLeft < 3 ? ` — <span class="warn-text">${T('создайте новые')}</span>` : ''}</p>
+    <form id="tfaRc" class="row" style="gap:8px;align-items:flex-end"><div class="field" style="margin:0"><label>${T('Код из приложения')}</label><input name="code" inputmode="numeric" autocomplete="one-time-code" required style="width:140px"></div>
+      <button class="btn-light">${T('Новые резервные коды')}</button></form><div id="rcOut"></div>
+    ${st.required ? `<p class="small muted">${T('Отключить нельзя: в вашей компании 2FA обязательна для администраторов.')}</p>` : `<details style="margin-top:12px"><summary class="small">${T('Отключить двухфакторный вход')}</summary>
+      <form id="tfaOff" class="row" style="gap:8px;align-items:flex-end;margin-top:8px"><div class="field" style="margin:0"><label>${T('Пароль')}</label><input name="password" type="password" autocomplete="current-password" required></div>
+        <div class="field" style="margin:0"><label>${T('Код')}</label><input name="code" inputmode="numeric" required style="width:120px"></div><button class="btn-light">${T('Отключить')}</button></form></details>`}`;
+  $('#tfaRc', el).onsubmit = async (e) => {
+    e.preventDefault();
+    try { const r = await api('/2fa/recovery', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); $('#rcOut', el).innerHTML = recoveryHtml(r.recoveryCodes); copyCodes(r.recoveryCodes); e.target.reset(); }
+    catch (err) { toast(err.message, true); }
+  };
+  $('#tfaOff', el)?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try { await api('/2fa/disable', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); S.user.totp_enabled = false; toast(T('Двухфакторный вход отключён')); tfaCard(el); }
+    catch (err) { toast(err.message, true); }
+  });
+}
+
 // ---------- профиль ----------
 async function pageProfile(main) {
   const tgOnly = /@telegram\.wasteless$/.test(S.user.email);
@@ -749,6 +837,7 @@ async function pageProfile(main) {
     </div>
     <div class="card" id="tgCard"></div>`;
   bindEyes(main);
+  if (!S.user.demo) { main.insertAdjacentHTML('beforeend', '<div class="card" id="tfaCard"></div>'); tfaCard($('#tfaCard')); }
   telegramCard($('#tgCard'));
   $('#pf').onsubmit = async (e) => { e.preventDefault(); try { await api('/me/profile', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) }); S.user = (await api('/me')).user; toast(T('Сохранено')); route(); } catch (err) { toast(err.message, true); } };
   $('#pw').onsubmit = async (e) => { e.preventDefault(); try { await api('/me/password', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) }); e.target.reset(); toast(T('Пароль изменён')); } catch (err) { toast(err.message, true); } };
@@ -1624,7 +1713,7 @@ async function pageAdmin(main, r) {
         <div class="field"><label>${esc(S.cfg.orgLabel)} (для ответственного)</label><select name="org_id"><option value="">—</option>${orgs.map((o) => `<option value="${o.id}">${esc(o.short)}</option>`).join('')}</select></div>
         <button>Создать</button></form></div>
       <div class="card"><div class="table-wrap"><table><thead><tr><th>Имя пользователя</th><th>E-mail</th><th>Роль</th><th>${esc(S.cfg.orgLabel)}</th><th>Активен</th></tr></thead>
-      <tbody>${users.map((u) => `<tr><td>${esc(u.full_name)}${u.tg ? ' <span title="Telegram">✈</span>' : ''}</td><td>${esc(u.email)}<div><button class="btn-sm btn-light" data-reset="${u.id}" style="margin-top:4px">${T('Новый пароль')}</button></div></td>
+      <tbody>${users.map((u) => `<tr><td>${esc(u.full_name)}${u.tg ? ' <span title="Telegram">✈</span>' : ''}${u.tfa ? ' <span class="badge good" title="Двухфакторный вход">2FA</span>' : ''}</td><td>${esc(u.email)}<div><button class="btn-sm btn-light" data-reset="${u.id}" style="margin-top:4px">${T('Новый пароль')}</button>${u.tfa && u.id !== S.user.id ? ` <button class="btn-sm btn-light" data-reset2fa="${u.id}" style="margin-top:4px">${T('Сбросить 2FA')}</button>` : ''}</div></td>
         <td><select data-role="${u.id}">${COMPANY_ROLES.map(([k, v]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${T(v)}</option>`).join('')}</select></td>
         <td><select data-org="${u.id}"><option value="">—</option>${orgs.map((o) => `<option value="${o.id}" ${u.org_id === o.id ? 'selected' : ''}>${esc(o.short)}</option>`).join('')}</select></td>
         <td><input type="checkbox" data-uact="${u.id}" ${u.active ? 'checked' : ''} style="width:auto"></td></tr>`).join('')}</tbody></table></div>
@@ -1649,6 +1738,10 @@ async function pageAdmin(main, r) {
     };
     $$('[data-icopy]').forEach((b) => b.onclick = () => copy(b.dataset.icopy));
     $$('[data-idel]').forEach((b) => b.onclick = async () => { if (!confirm(T('Отозвать приглашение?'))) return; await api('/invites/' + b.dataset.idel, { method: 'DELETE' }); route(); });
+    $$('[data-reset2fa]').forEach((b) => b.onclick = async () => {
+      if (!confirm(T('Сбросить двухфакторный вход сотруднику? Делайте это, только если он потерял телефон и резервные коды и вы уверены, что это он.'))) return;
+      try { await api(`/users/${b.dataset.reset2fa}/reset-2fa`, { method: 'POST' }); toast(T('2FA сброшена — сотрудник войдёт по паролю и настроит заново')); route(); } catch (e) { toast(e.message, true); }
+    });
     $$('[data-reset]').forEach((b) => b.onclick = async () => {
       const pw = prompt(T('Новый пароль для сотрудника (от 8 символов, буквы и цифры). Его сеансы будут завершены.'));
       if (!pw) return;
@@ -1691,6 +1784,8 @@ async function pageAdmin(main, r) {
         <div class="field"><label>Название системы</label><input name="systemName" value="${esc(cfg.systemName)}"></div>
         <div class="field"><label>${T('Название компании')}</label><input name="company" value="${esc(cfg.company)}"></div>
         <div class="field"><label>${T('Скидка за свою кружку, ₸')}</label><input name="cupDiscountKzt" inputmode="numeric" value="${esc(cfg.cupDiscountKzt)}"></div>
+        <label style="display:flex;gap:8px;align-items:center;margin:12px 0 0;color:var(--ink)"><input type="checkbox" id="req2fa" ${cfg.require2faAdmins ? 'checked' : ''} style="width:auto">
+          🔐 ${T('Требовать двухфакторный вход от администраторов')}</label>
         <div class="row"><div class="field"><label>Как называть подразделение</label><input name="orgLabel" value="${esc(cfg.orgLabel)}"></div>
           <div class="field"><label>Во множественном числе</label><input name="orgsLabel" value="${esc(cfg.orgsLabel)}"></div></div>
         <button style="margin-top:12px">Сохранить</button></form></div>
@@ -1713,7 +1808,7 @@ async function pageAdmin(main, r) {
         $('#atuRes').innerHTML = `<div class="alert alert-green" style="margin:0">${T('Готово')}: ${T('объектов создано')} ${r.orgsCreated}, ${T('видов отходов добавлено')} ${r.typesAdded}. ${T('Теперь создайте приглашения')} → <a href="#/cards">${T('карточки для объектов')}</a></div>`; }
       catch (e) { toast(e.message, true); }
     };
-    $('#cf').onsubmit = async (e) => { e.preventDefault(); try { S.cfg = await api('/config', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) }); toast('Сохранено'); route(); } catch (err) { toast(err.message, true); } };
+    $('#cf').onsubmit = async (e) => { e.preventDefault(); try { S.cfg = await api('/config', { method: 'PUT', body: { ...Object.fromEntries(new FormData(e.target)), require2faAdmins: $('#req2fa').checked } }); toast('Сохранено'); route(); } catch (err) { toast(err.message, true); } };
     $$('[data-ind]').forEach((b) => b.onclick = () => { ind = b.dataset.ind; $$('[data-ind]').forEach((x) => x.classList.toggle('on', x === b)); });
     $('#indApply').onclick = async () => {
       try {
