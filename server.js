@@ -378,7 +378,7 @@ function lanUrl() {
   }
   return `http://localhost:${PORT}`;
 }
-app.get('/api/info', (req, res) => res.json({ lanUrl: lanUrl(), publicUrl: publicUrl(req), anomalyPct: A.ANOMALY_PCT, today: A.today(), db: db.kind, bot: !!BOT.state.username, tfaKey: !!process.env.APP_SECRET }));
+app.get('/api/info', (req, res) => res.json({ lanUrl: lanUrl(), publicUrl: publicUrl(req), anomalyPct: A.ANOMALY_PCT, today: A.today(), db: db.kind, bot: !!BOT.state.username, tfaKey: !!process.env.APP_SECRET, mail: MAIL.publicState() }));
 
 // ---------- доступ к данным своей компании ----------
 const T = (req) => req.user.tenant_id;

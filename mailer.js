@@ -79,6 +79,10 @@ async function send({ to, subject, html, text }) {
     throw new Error(status.lastError);
   }
 }
+// без адресов и текста ошибок — для публичного /api/info (диагностика без входа)
+const kind = (m) => (!m ? null : /пароль приложения/.test(m) ? 'auth' : /Resend: домен/.test(m) ? 'domain' : /недоступен/.test(m) ? 'network' : 'other');
+const publicState = () => ({ via: provider(), sent: status.sent, failed: status.failed,
+  failing: !!status.lastErrorAt && (!status.lastOkAt || status.lastErrorAt > status.lastOkAt), error: kind(status.lastError) });
 const info = () => ({ provider: provider(), from: provider() ? FROM() : null, ...status });
 
 const templates = {
@@ -100,4 +104,4 @@ const templates = {
 };
 async function sendTemplate(kind, to, data) { const t = templates[kind](data); return send({ to, ...t }); }
 
-module.exports = { enabled, provider, info, send, sendTemplate, last };
+module.exports = { enabled, provider, info, publicState, send, sendTemplate, last };
