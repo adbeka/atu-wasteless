@@ -378,7 +378,7 @@ function lanUrl() {
   }
   return `http://localhost:${PORT}`;
 }
-app.get('/api/info', (req, res) => res.json({ lanUrl: lanUrl(), publicUrl: publicUrl(req), anomalyPct: A.ANOMALY_PCT, today: A.today(), db: db.kind, bot: !!BOT.state.username }));
+app.get('/api/info', (req, res) => res.json({ lanUrl: lanUrl(), publicUrl: publicUrl(req), anomalyPct: A.ANOMALY_PCT, today: A.today(), db: db.kind, bot: !!BOT.state.username, tfaKey: !!process.env.APP_SECRET }));
 
 // ---------- доступ к данным своей компании ----------
 const T = (req) => req.user.tenant_id;
@@ -1188,6 +1188,7 @@ app.use((err, req, res, _next) => {
   if (process.env.RAILWAY_ENVIRONMENT && db.kind !== 'postgres') {
     console.warn('⚠️  DATABASE_URL не задан: на Railway база SQLite стирается при каждом деплое. Подключите PostgreSQL (Railway → New → Database → PostgreSQL) и переменную DATABASE_URL.');
   }
+  if (process.env.RAILWAY_ENVIRONMENT && !process.env.APP_SECRET) console.warn('⚠️  APP_SECRET не задан: секреты 2FA шифруются временным ключом. Задайте APP_SECRET до включения 2FA.');
   await init();
   const SEED = require('./seed');
   await SEED.seedPlatform();
