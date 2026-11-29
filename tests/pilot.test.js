@@ -1,0 +1,35 @@
+// Пилот АТУ: компания → быстрый старт (5 объектов) → приглашения → лаборант вносит → эколог принимает
+const { client, ok, finish, rnd: R, today: D } = require('./lib');
+const rnd = R(); const today = D();
+(async () => {
+  const eco = client(); const email = `pilot${rnd}@example.com`;
+  ok('register company', (await eco.post('/register', { kind: 'company', company: 'АО «АТУ» — пилот ' + rnd, industry: 'university', full_name: 'Эколог', email, password: 'Pilot2026x' })).status === 200);
+  const setup = (await eco.post('/setup/atu')).data;
+  ok('quick start: 5 objects', setup.orgsCreated === 5 && setup.hidden === 1 && setup.typesAdded >= 20, JSON.stringify(setup));
+  ok('quick start idempotent', (await eco.post('/setup/atu')).data.orgsCreated === 0);
+  const orgs = (await eco.get('/orgs')).data.filter((o) => o.active);
+  ok('5 active objects', orgs.length === 5, orgs.map((o) => o.short).join(', '));
+  for (const o of orgs) await eco.post('/invites', { role: 'resp', org_id: o.id, max_uses: 5, days: 30 });
+  const inv = (await eco.get('/invites?qr=1')).data;
+  ok('invites with QR', inv.length === 5 && inv.every((i) => i.qr?.startsWith('data:image/png')));
+  const tpp = inv.find((i) => i.org_short === 'Кафедра ТПП');
+  const lab = client();
+  ok('lab joins by card', (await lab.post('/join', { code: tpp.code, full_name: 'Лаборант', email: `lab${rnd}@example.com`, password: 'Lab20266x' })).status === 200);
+  const types = (await lab.get('/waste-types')).data;
+  ok('lab sees only its types', types.length >= 2 && types.every((t) => t.org_short === 'Кафедра ТПП'), types.map((t) => t.name).join(', '));
+  const bone = types.find((t) => /кост/i.test(t.name));
+  const e = await lab.post('/entries', { date: today, waste_type_id: bone.id, qty: 2.4, method_id: bone.default_method_id });
+  ok('lab entry', e.status === 200);
+  ok('lab submit', (await lab.post(`/reports/${e.data.report.id}/submit`)).data.status === 'submitted');
+  const reps = (await eco.get('/reports')).data.filter((r) => r.n > 0);
+  ok('ecologist sees report', reps.length === 1 && reps[0].org_short === 'Кафедра ТПП');
+  ok('accept', (await eco.post(`/reports/${reps[0].id}/accept`, {})).data.status === 'accepted');
+  ok('registry 2.4 kg', (await eco.get('/registry')).data.kg === 2.4);
+  const x = await eco.get('/registry.xlsx');
+  ok('registry Excel', x.status === 200 && x.data.length > 3000);
+  const canteen = client();
+  const isk = inv.find((i) => i.org_short === 'Столовая Искандер');
+  await canteen.post('/join', { code: isk.code, full_name: 'Повар', email: `cook${rnd}@example.com`, password: 'Cook2026x' });
+  ok('canteen cannot see lab report', (await canteen.get('/reports/' + reps[0].id)).status === 404);
+  finish();
+})().catch((e) => { console.error(e); process.exit(2); });

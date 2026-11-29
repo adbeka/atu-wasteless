@@ -339,3 +339,23 @@ label.disabled { pointer-events: none; opacity: .5; }
 
 .verify-bar { background: var(--blue-soft); color: var(--ink); padding: 8px 16px; font-size: 14px; text-align: center; display: flex; gap: 8px; justify-content: center; align-items: center; flex-wrap: wrap; }
 .verify-bar a { color: var(--blue); text-decoration: underline; } .verify-bar .icon-btn { width: auto; min-height: 0; padding: 2px 6px; }
+
+/* печатные карточки-приглашения */
+.quickstart { border: 2px dashed var(--lime); }
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+.inv-card { background: #fff; border: 2px solid var(--forest); border-radius: 18px; padding: 18px; color: var(--ink); break-inside: avoid; page-break-inside: avoid; }
+.inv-head { display: flex; gap: 10px; align-items: center; } .inv-head .logo { width: 34px; height: 34px; }
+.inv-head b { display: block; font-size: 16px; } .inv-head small { color: var(--muted); font-size: 11px; }
+.inv-org { font-size: 24px; font-weight: 800; margin: 10px 0 8px; color: var(--forest); letter-spacing: -.4px; }
+.inv-body { display: flex; gap: 12px; align-items: flex-start; } .inv-body img { width: 150px; height: 150px; flex: none; }
+.inv-body ol { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.35; } .inv-body li { margin-bottom: 6px; }
+.inv-body .kz { color: var(--muted); font-size: 11.5px; }
+.inv-foot { margin-top: 8px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 6px; }
+@media (max-width: 520px) { .inv-body { flex-direction: column; align-items: center; } }
+@media print {
+  .no-print, .demo-bar, .verify-bar, #netbar { display: none !important; }
+  .layout { display: block !important; } main { padding: 0 !important; }
+  .card-grid { grid-template-columns: 1fr 1fr; gap: 10mm; }
+  .inv-card { border-width: 1.5px; }
+  @page { size: A4; margin: 10mm; }
+}

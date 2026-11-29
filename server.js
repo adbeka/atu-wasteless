@@ -358,6 +358,10 @@ app.post('/api/reference/import', auth('admin'), async (req, res) => {
     res.json({ ...stats, typesInFile: parsed.types.length, methodsInFile: parsed.methods.length });
   } catch (e) { bad(res, 'Не удалось прочитать справочник: ' + e.message); }
 });
+// быстрый старт: структура АТУ (5 объектов) + официальный справочник «Справочники Трек 1»
+app.post('/api/setup/atu', auth('admin'), async (req, res) => {
+  res.json(await require('./seed').setupAtuStructure(T(req)));
+});
 app.post('/api/reference/industry', auth('admin'), async (req, res) => {
   if (req.body?.org_id && !(await orgInTenant(req, req.body.org_id))) return bad(res, 'Подразделение не найдено');
   try { res.json(await REF.applyIndustry(T(req), req.body?.industry, req.body?.org_id ? +req.body.org_id : null)); }
@@ -452,7 +456,12 @@ app.put('/api/users/:id', auth('admin'), async (req, res) => {
 app.get('/api/invites', auth('admin'), async (req, res) => {
   const rows = await db.prepare(`SELECT i.id, i.code, i.role, i.expires_at, i.max_uses, i.uses, i.created_at, o.short org_short FROM invites i
     LEFT JOIN organizations o ON o.id=i.org_id WHERE i.tenant_id=? AND i.expires_at > ? AND i.uses < i.max_uses ORDER BY i.id DESC`).all(T(req), nowIso());
-  res.json(rows.map((r) => ({ ...r, url: `${publicUrl(req)}/app#/join?code=${r.code}`, role_ru: ACC.ROLE_RU[r.role] })));
+  const out = [];
+  for (const r of rows) {
+    const url = `${publicUrl(req)}/app#/join?code=${r.code}`;
+    out.push({ ...r, url, role_ru: ACC.ROLE_RU[r.role], qr: req.query.qr ? await QRCode.toDataURL(url, { width: 320, margin: 1 }) : undefined });
+  }
+  res.json(out);
 });
 app.post('/api/invites', auth('admin'), async (req, res) => {
   try {

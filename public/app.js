@@ -386,9 +386,10 @@ async function route() {
   shell(r.page);
   const main = $('main');
   const pages = { me: pageMe, form: pageForm, 'my-reports': pageReports, reports: pageReports, report: pageReport, registry: pageRegistry,
-    summary: pageSummary, dashboard: pageDashboard, control: pageControl, admin: pageAdmin, rating: pageRating, plan: pagePlan, eco: pageEco, profile: pageProfile };
+    summary: pageSummary, dashboard: pageDashboard, control: pageControl, admin: pageAdmin, rating: pageRating, plan: pagePlan, eco: pageEco, profile: pageProfile, cards: pageCards };
   const fn = pages[r.page];
-  if (!fn || !NAV[S.user.role].some(([k]) => k === r.page || (r.page === 'report' && ['reports', 'my-reports'].includes(k)))) { main.innerHTML = `<div class="card">${T('Страница не найдена')}</div>`; return; }
+  const allowed = NAV[S.user.role].some(([k]) => k === r.page || (r.page === 'report' && ['reports', 'my-reports'].includes(k))) || (r.page === 'cards' && S.user.role === 'admin');
+  if (!fn || !allowed) { main.innerHTML = `<div class="card">${T('Страница не найдена')}</div>`; return; }
   try { await fn(main, r); animateIn(main); } catch (e) { main.innerHTML = `<div class="alert alert-red">${esc(e.message)}</div>`; if (e.status === 401) { S.user = null; route(); } }
 }
 window.addEventListener('hashchange', route);
@@ -686,6 +687,41 @@ function renderTgWelcome(info) {
     catch (e) { toast(e.message, true); }
   };
   $('#tgLogin').onclick = () => { S.tgSkip = true; go('/login'); route(); };
+}
+
+// ---------- печатные карточки-приглашения для объектов (пилот) ----------
+async function pageCards(main) {
+  const [orgs, invites] = await Promise.all([api('/orgs'), api('/invites?qr=1')]);
+  const resp = invites.filter((i) => i.role === 'resp');
+  const activeOrgs = orgs.filter((o) => o.active);
+  const missing = activeOrgs.filter((o) => !resp.some((i) => i.org_short === o.short));
+  const card = (i) => `<div class="inv-card">
+      <div class="inv-head"><div class="logo"><svg viewBox="0 0 24 24">${ICONS.leaf}</svg></div><div><b>Wasteless</b><small>${esc(S.cfg.company)}</small></div></div>
+      <div class="inv-org">${esc(i.org_short || '')}</div>
+      <div class="inv-body"><img src="${i.qr}" alt="QR">
+        <ol>
+          <li><b>Отсканируйте QR</b> камерой телефона<br><span class="kz">QR-кодты телефон камерасымен сканерлеңіз</span></li>
+          <li><b>Введите имя, e-mail и пароль</b> — один раз<br><span class="kz">Атыңызды, e-mail мен құпиясөзді енгізіңіз — бір рет</span></li>
+          <li><b>Каждый раз после взвешивания:</b> «Ввод» → вид отхода → вес → «Сохранить». Можно фразой: «очистки 12 кг»<br><span class="kz">Әр өлшеуден кейін: «Енгізу» → қалдық түрі → салмақ → «Сақтау»</span></li>
+          <li><b>В конце месяца</b> — «Отправить на проверку»<br><span class="kz">Ай соңында — «Тексеруге жіберу»</span></li>
+        </ol></div>
+      <div class="inv-foot">${T('Без интернета записи сохранятся на телефоне и отправятся сами.')}${S.cfg.bot ? ` Telegram: @${esc(S.cfg.bot)}` : ''} · ${T('действует до')} ${dmy(i.expires_at)} · ${i.uses}/${i.max_uses}</div>
+    </div>`;
+  main.innerHTML = `<div class="page-head no-print"><div><h1>${T('Карточки для объектов')}</h1>
+      <div class="muted small">${T('Распечатайте и повесьте у весов: сотрудник сканирует QR, регистрируется и сразу вносит данные своего объекта.')}</div></div>
+      <div class="row" style="gap:8px"><a class="btn btn-light" href="#/admin?tab=users">← ${T('Пользователи')}</a><button id="prn">🖨 ${T('Печать')}</button></div></div>
+    ${missing.length ? `<div class="card no-print"><b>${T('Нет приглашений для')}:</b> ${missing.map((o) => esc(o.short)).join(', ')}
+      <div class="row" style="gap:8px;margin-top:10px;align-items:flex-end"><div class="field" style="margin:0"><label>${T('Человек на объект')}</label><input id="cUses" type="number" min="1" max="50" value="5" style="width:90px"></div>
+        <button id="cMake" class="btn-lime">${T('Создать приглашения для всех объектов')} (${missing.length})</button></div>
+      <p class="small muted" style="margin-bottom:0">${T('Роль — ответственное лицо своего объекта, срок — 30 дней. Ссылку можно отозвать во вкладке «Пользователи».')}</p></div>` : ''}
+    ${resp.length ? `<div class="card-grid">${resp.map(card).join('')}</div>` : `<div class="card no-print"><p class="muted">${T('Пока нет приглашений для ответственных лиц.')}</p></div>`}`;
+  $('#prn').onclick = () => window.print();
+  $('#cMake')?.addEventListener('click', async () => {
+    const uses = +$('#cUses').value || 5;
+    try { for (const o of missing) await api('/invites', { method: 'POST', body: { role: 'resp', org_id: o.id, max_uses: uses, days: 30 } });
+      toast(T('Приглашения созданы')); route(); }
+    catch (e) { toast(e.message, true); }
+  });
 }
 
 // ---------- профиль ----------
@@ -1495,11 +1531,12 @@ async function pageAdmin(main, r) {
     const [users, invites] = await Promise.all([api('/users'), api('/invites')]);
     const COMPANY_ROLES = Object.entries(ROLE_RU).filter(([k]) => k !== 'personal');
     el.innerHTML = `<div class="card"><h3>✉️ ${T('Пригласить сотрудника')}</h3>
-        <p class="small muted">${T('Отправьте ссылку или покажите QR-код — сотрудник сам задаст имя и пароль. Ссылка действует 7 дней.')}</p>
+        <p class="small muted">${T('Отправьте ссылку или покажите QR-код — сотрудник сам задаст имя и пароль.')} <a href="#/cards">🖨 ${T('Печать карточек для объектов')}</a></p>
         <form id="inv" class="row">
           <div class="field"><label>${T('Роль')}</label><select name="role">${COMPANY_ROLES.map(([k, v]) => `<option value="${k}">${T(v)}</option>`).join('')}</select></div>
           <div class="field"><label>${esc(S.cfg.orgLabel)} (${T('для ответственного')})</label><select name="org_id">${orgs.map((o) => `<option value="${o.id}">${esc(o.short)}</option>`).join('')}</select></div>
-          <div class="field"><label>${T('Сколько человек')}</label><input name="max_uses" type="number" min="1" max="100" value="1" style="width:90px"></div>
+          <div class="field"><label>${T('Сколько человек')}</label><input name="max_uses" type="number" min="1" max="100" value="3" style="width:90px"></div>
+          <div class="field"><label>${T('Действует')}</label><select name="days"><option value="7">7 ${T('дней')}</option><option value="14">14 ${T('дней')}</option><option value="30" selected>30 ${T('дней')}</option></select></div>
           ${S.cfg.mail ? `<div class="field"><label>E-mail ${T('сотрудника')} <span class="muted small">(${T('необязательно')})</span></label><input name="email" type="email" placeholder="${T('отправим ссылку письмом')}"></div>` : ''}
           <button>${T('Создать ссылку')}</button></form>
         ${invites.length ? `<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>${T('Роль')}</th><th>${esc(S.cfg.orgLabel)}</th><th>${T('Использовано')}</th><th>${T('Действует до')}</th><th></th></tr></thead>
@@ -1571,7 +1608,11 @@ async function pageAdmin(main, r) {
   }
   if (tab === 'settings') {
     const cfg = await api('/config');
-    el.innerHTML = `<div class="grid g2">
+    el.innerHTML = `<div class="card quickstart"><h3>🚀 ${T('Быстрый старт для АТУ')}</h3>
+      <p class="small">${T('Создаст 5 объектов АТУ — Кафедра ТПП, Кафедра ТХиПП, ATU INN, Кофейня Canella, Столовая Искандер — и загрузит официальный справочник видов отходов (Справочники Трек 1, коэффициенты DEFRA 2024). Записей не создаёт. Повторный запуск ничего не дублирует.')}</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><button id="atuSetup" class="btn-lime">${T('Создать объекты АТУ')}</button>
+        <a class="btn btn-light" href="#/cards">🖨 ${T('Карточки-приглашения для объектов')}</a></div><div id="atuRes" class="small" style="margin-top:8px"></div></div>
+    <div class="grid g2">
       <div class="card"><h3>Система</h3><form id="cf">
         <div class="field"><label>Название системы</label><input name="systemName" value="${esc(cfg.systemName)}"></div>
         <div class="field"><label>${T('Название компании')}</label><input name="company" value="${esc(cfg.company)}"></div>
@@ -1591,6 +1632,13 @@ async function pageAdmin(main, r) {
       <div class="row" style="margin-top:12px"><div class="field"><label>Добавить виды отходов шаблона в</label><select id="indOrg"><option value="">${T('во все подразделения')}</option>${orgs.map((o) => `<option value="${o.id}">${esc(o.short)}</option>`).join('')}</select></div>
         <button id="indApply" class="btn-lime">Применить шаблон</button></div></div>`;
     let ind = cfg.industry;
+    $('#atuSetup').onclick = async () => {
+      if (!confirm(T('Создать 5 объектов АТУ и загрузить официальный справочник?'))) return;
+      try { const r = await api('/setup/atu', { method: 'POST' });
+        S.cfg = await api('/config');
+        $('#atuRes').innerHTML = `<div class="alert alert-green" style="margin:0">${T('Готово')}: ${T('объектов создано')} ${r.orgsCreated}, ${T('видов отходов добавлено')} ${r.typesAdded}. ${T('Теперь создайте приглашения')} → <a href="#/cards">${T('карточки для объектов')}</a></div>`; }
+      catch (e) { toast(e.message, true); }
+    };
     $('#cf').onsubmit = async (e) => { e.preventDefault(); try { S.cfg = await api('/config', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) }); toast('Сохранено'); route(); } catch (err) { toast(err.message, true); } };
     $$('[data-ind]').forEach((b) => b.onclick = () => { ind = b.dataset.ind; $$('[data-ind]').forEach((x) => x.classList.toggle('on', x === b)); });
     $('#indApply').onclick = async () => {

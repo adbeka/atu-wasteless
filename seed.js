@@ -201,5 +201,40 @@ async function seedDemo() {
   return tid;
 }
 
-module.exports = { seed, seedPlatform, demoTenant, deleteTenant };
+// Быстрый старт для АТУ в настоящей компании: 5 объектов + официальный справочник видов отходов
+// (без демо-записей). Повторный запуск безопасен: существующие объекты и виды не дублируются.
+async function setupAtuStructure(tenantId) {
+  const ref = await loadRef();
+  return db.tx(async () => {
+    const existing = await db.prepare('SELECT id, short FROM organizations WHERE tenant_id=?').all(tenantId);
+    // подразделение, созданное при регистрации, скрываем, если в нём ещё нет записей (его заменяют объекты АТУ)
+    let hidden = 0;
+    if (existing.length === 1 && !ORGS.some((o) => o.short === existing[0].short)) {
+      const used = (await db.prepare('SELECT COUNT(*) c FROM entries e JOIN reports r ON r.id=e.report_id WHERE r.org_id=?').get(existing[0].id)).c;
+      if (!used) { await db.prepare('UPDATE organizations SET active=0 WHERE id=?').run(existing[0].id); hidden = 1; }
+    }
+    let orgsCreated = 0;
+    for (const o of ORGS) {
+      if (existing.some((e) => e.short === o.short)) {
+        await db.prepare('UPDATE organizations SET match_key=? WHERE tenant_id=? AND short=?').run(o.key, tenantId, o.short);
+        continue;
+      }
+      await db.prepare('INSERT INTO organizations (tenant_id, name, short, type, building, match_key) VALUES (?,?,?,?,?,?)').run(tenantId, o.name, o.short, o.type, o.building, o.key);
+      orgsCreated++;
+    }
+    const stats = await applyReference({ methods: [], types: ref.types }, { tenantId });
+    // «как сейчас» по образцам журналов АТУ: кафедры — «Вывоз ТБО», общепит — мусорный бак; масло — спецорганизация
+    const M = Object.fromEntries((await db.prepare('SELECT code, id FROM disposal_methods').all()).map((m) => [m.code, m.id]));
+    for (const o of ORGS) {
+      const org = await db.prepare('SELECT id FROM organizations WHERE tenant_id=? AND short=?').get(tenantId, o.short);
+      if (org) await db.prepare("UPDATE waste_types SET default_method_id=? WHERE org_id=? AND unit<>'л'").run(o.bin ? M.TBO_BIN : M.TBO, org.id);
+    }
+    const up = db.prepare('INSERT INTO settings (tenant_id, key, value) VALUES (?,?,?) ON CONFLICT(tenant_id, key) DO UPDATE SET value=excluded.value');
+    await up.run(tenantId, 'industry', 'university'); await up.run(tenantId, 'orgLabel', 'Объект'); await up.run(tenantId, 'orgsLabel', 'Объекты');
+    await db.prepare("UPDATE tenants SET industry='university' WHERE id=?").run(tenantId);
+    return { orgsCreated, hidden, typesAdded: stats.typesAdded, typesUpdated: stats.typesUpdated };
+  });
+}
+
+module.exports = { seed, seedPlatform, demoTenant, deleteTenant, setupAtuStructure, ATU_ORGS: ORGS.map(({ name, short, type }) => ({ name, short, type })) };
 if (require.main === module) seed({ resetDemo: process.argv.includes('--reset-demo') }).then(() => db.end()).catch((e) => { console.error(e); process.exit(1); });
