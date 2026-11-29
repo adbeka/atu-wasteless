@@ -646,7 +646,9 @@ app.post('/api/entries', auth('resp'), async (req, res) => {
   const prod = req.body.product_id ? await db.prepare('SELECT id FROM products WHERE id=?').get(+req.body.product_id) : null;
   const r = await db.prepare('INSERT INTO entries (report_id, date, waste_type_id, qty, method_id, user_id, photo, note, created_at, source, product_id, client_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
     .run(rep.id, v.date, v.w.id, v.qty, +req.body.method_id, req.user.id, photo, req.body.note ? String(req.body.note).slice(0, 500) : null, nowIso(), source, prod ? prod.id : null, clientId);
-  res.json({ id: Number(r.lastInsertRowid), report: await reportFull(rep.id) });
+  const entryId = Number(r.lastInsertRowid);
+  await linkPrediction(req.user, req.body.prediction_id, entryId, v.w.id, v.qty);
+  res.json({ id: entryId, report: await reportFull(rep.id) });
 });
 async function ownEditableEntry(req, res) {
   const e = await db.prepare('SELECT e.*, r.org_id, r.status FROM entries e JOIN reports r ON r.id=e.report_id WHERE e.id=?').get(+req.params.id);
@@ -826,13 +828,30 @@ app.post('/api/telegram/unlink', auth(), async (req, res) => {
 // ---------- ИИ ----------
 app.get('/api/ai/status', auth(), (_req, res) => res.json({ enabled: AI.enabled(), model: AI.MODEL }));
 const orgTypes = (orgId) => db.prepare('SELECT id, name, unit, category, default_method_id FROM waste_types WHERE org_id=? AND active=1').all(orgId);
-const withNames = (items, types) => items.map((x) => { const t = types.find((y) => y.id === x.waste_type_id); return { ...x, name: t.name, unit: t.unit, method_id: t.default_method_id }; });
+const withNames = (items, types) => items.map((x) => { const t = types.find((y) => y.id === x.waste_type_id); return { ...x, name: t.name, unit: t.unit, method_id: t.default_method_id,
+  alternatives: (x.alternatives || []).map((id) => types.find((y) => y.id === id)).filter(Boolean).map((y) => ({ id: y.id, name: y.name, unit: y.unit, method_id: y.default_method_id })) }; });
+// Журнал предсказаний: что предложил ИИ (или правила) и что человек в итоге сохранил — отсюда точность ИИ на пилоте
+async function logPredictions(user, kind, r, photo) {
+  const out = [];
+  for (const x of r.items) {
+    const id = Number((await db.prepare(`INSERT INTO ai_predictions (tenant_id, org_id, user_id, kind, source, photo, pred_type_id, pred_product_id, pred_qty, qty_source, confidence, created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(user.tenant_id, user.org_id, user.id, kind, r.source === 'ai' ? 'ai' : 'rules', photo || null, x.waste_type_id, x.product_id || null, x.qty,
+      x.qty_source || 'text', x.confidence ?? null, nowIso())).lastInsertRowid);
+    out.push({ ...x, prediction_id: id });
+  }
+  return out;
+}
+async function linkPrediction(user, predictionId, entryId, typeId, qty) {
+  if (!predictionId) return;
+  await db.prepare('UPDATE ai_predictions SET entry_id=?, final_type_id=?, final_qty=? WHERE id=? AND user_id=? AND entry_id IS NULL').run(entryId, typeId, qty, +predictionId, user.id);
+}
 app.post('/api/ai/parse', auth('resp'), async (req, res) => {
   const text = String(req.body?.text || '').trim();
   if (!text) return bad(res, 'Скажите или напишите, что взвесили');
   const types = await orgTypes(req.user.org_id);
   const r = await AI.parse(text, types);
-  res.json({ ...r, items: withNames(r.items, types) });
+  const items = req.user.demo ? r.items : await logPredictions(req.user, 'phrase', r);
+  res.json({ ...r, items: withNames(items, types) });
 });
 // распознавание по фото: продукт/вид и вес (табло весов или оценка); фото сохраняется и привязывается к записям
 app.post('/api/ai/photo', auth('resp'), async (req, res) => {
@@ -842,8 +861,39 @@ app.post('/api/ai/photo', auth('resp'), async (req, res) => {
   const types = await orgTypes(req.user.org_id);
   try {
     const r = await AI.photo(req.body.photo, types);
-    res.json({ ...r, items: withNames(r.items, types), photo_ref: name });
+    const items = r.source === 'ai' ? await logPredictions(req.user, 'photo', r, name) : r.items;
+    res.json({ ...r, items: withNames(items, types), photo_ref: name });
   } catch (e) { bad(res, e.message); }
+});
+// Точность ИИ на пилоте: вид угадан / исправлен человеком; вес с табло против введённого
+app.get('/api/ai/accuracy', auth(...STAFF), async (req, res) => {
+  const days = Math.min(365, Math.max(1, +req.query.days || 30));
+  const since = new Date(Date.now() - days * 864e5).toISOString();
+  const rows = await db.prepare(`SELECT p.kind, p.source, p.qty_source, p.pred_type_id, p.pred_qty, p.final_type_id, p.final_qty, p.entry_id, p.confidence
+    FROM ai_predictions p WHERE p.tenant_id=? AND p.created_at >= ?`).all(T(req), since);
+  const stat = (rs) => {
+    const saved = rs.filter((r) => r.entry_id);
+    const typeOk = saved.filter((r) => r.final_type_id === r.pred_type_id).length;
+    const scale = saved.filter((r) => r.qty_source === 'scale' && r.final_qty);
+    const scaleOk = scale.filter((r) => Math.abs(r.pred_qty - r.final_qty) <= Math.max(0.05, r.final_qty * 0.02)).length;
+    const est = saved.filter((r) => r.qty_source === 'estimate' && r.final_qty);
+    const estErr = est.length ? Math.round(est.reduce((a, r) => a + Math.abs(r.pred_qty - r.final_qty) / r.final_qty, 0) / est.length * 100) : null;
+    return { suggested: rs.length, saved: saved.length, typeAccuracy: saved.length ? Math.round(typeOk / saved.length * 100) : null, typeCorrected: saved.length - typeOk,
+      scaleReadings: scale.length, scaleAccuracy: scale.length ? Math.round(scaleOk / scale.length * 100) : null, estimates: est.length, estimateErrorPct: estErr };
+  };
+  res.json({ days, photo: stat(rows.filter((r) => r.kind === 'photo')), phrase: stat(rows.filter((r) => r.kind === 'phrase')), all: stat(rows) });
+});
+// Активность объектов сегодня: кто вносит, кто молчит
+app.get('/api/activity', auth(), async (req, res) => {
+  const t = A.today();
+  const where = isEntry(req.user) ? 'o.id=?' : 'o.tenant_id=?';
+  const rows = await db.prepare(`SELECT o.id, o.short, o.type,
+      (SELECT COUNT(*) FROM users u WHERE u.org_id=o.id AND u.role IN ('resp','personal') AND u.active=1) people,
+      (SELECT COUNT(*) FROM entries e JOIN reports r ON r.id=e.report_id WHERE r.org_id=o.id AND e.date=?) today,
+      (SELECT MAX(e.date) FROM entries e JOIN reports r ON r.id=e.report_id WHERE r.org_id=o.id) last_date
+    FROM organizations o WHERE ${where} AND o.active=1 ORDER BY o.id`).all(t, isEntry(req.user) ? req.user.org_id : T(req));
+  res.json({ today: t, hourAlmaty: new Date(Date.now() + 5 * 3600e3).getUTCHours(),
+    orgs: rows.map((r) => ({ ...r, daysSilent: r.last_date ? Math.round((new Date(t) - new Date(r.last_date)) / 864e5) : null })) });
 });
 app.get('/api/ai/conclusion', auth(), async (req, res) => {
   let facts;
@@ -1003,7 +1053,7 @@ app.use((err, req, res, _next) => {
     const tid = await SEED.seed();
     if (!process.env.NO_DEMO_PRODUCTION) { const n = await FC.seedDemo(tid, A.today()); if (n) console.log(`Демо-история производства: ${n} строк`); }
   }
-  BOT = require('./telegram').start({ db, A, AI, PROD, ACC, savePhoto, getOrCreateReport, reportFull, setStatus, validateEntry, EDITABLE, STATUS_RU, nowIso,
+  BOT = require('./telegram').start({ db, A, AI, PROD, ACC, savePhoto, logPredictions, linkPrediction, getOrCreateReport, reportFull, setStatus, validateEntry, EDITABLE, STATUS_RU, nowIso,
     buildEntriesXlsx, buildSummaryXlsx, publicUrl: () => process.env.PUBLIC_URL || lanUrl() });
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Wasteless: http://localhost:${PORT} · база: ${db.kind}`);

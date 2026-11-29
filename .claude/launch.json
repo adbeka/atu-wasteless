@@ -1,6 +1,7 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "atu-waste", "runtimeExecutable": "node", "runtimeArgs": ["--no-warnings", "server.js"], "port": 3000 }
+    { "name": "atu-waste", "runtimeExecutable": "node", "runtimeArgs": ["--no-warnings", "server.js"], "port": 3000 },
+    { "name": "atu-waste-aitest", "runtimeExecutable": "node", "runtimeArgs": ["--env-file=tests/ai.env", "--no-warnings", "server.js"], "port": 3020 }
   ]
 }

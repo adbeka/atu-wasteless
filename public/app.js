@@ -772,6 +772,9 @@ async function pageForm(main) {
       <div id="preview" class="preview"></div>
     </div>
     <div class="card" id="entryCard">
+      <label class="cam-btn" id="camBtn">📷 <span><b>${T('Сфотографировать отходы')}</b><small>${T('ИИ определит вид отхода; вес — с табло весов или введите сами')}</small></span>
+        <input type="file" id="cam" accept="image/*" capture="environment" hidden></label>
+      <div id="aiBox"></div>
       <div class="row" style="margin-bottom:12px">
         <div class="field"><label>${T('Дата')}</label><input type="date" id="date" min="${minDate()}" max="${todayIso()}" value="${st.date}"></div>
       </div>
@@ -860,6 +863,7 @@ async function pageForm(main) {
     if (report.status === 'accepted') s = `<div class="alert alert-green">Отчёт принят ${dt(report.decided_at)} и включён в единый реестр. Редактирование заблокировано.</div>` + s;
     if (ed && daysLeft >= 0 && daysLeft <= 3) s = `<div class="alert alert-amber">Напоминание: до сдачи отчёта осталось ${daysLeft} дн.</div>` + s;
     if (S.user.role === 'personal') s = '';
+    if (st.date === todayIso()) s = todayNudge(report.entries.filter((e) => e.date === st.date).length) + s;
     if (S.user.demo) s = `<div class="alert alert-blue">${T('Демо: здесь видно, как работает ввод. Сохранять записи можно в своём аккаунте.')}</div>` + s;
     $('#status').innerHTML = s;
     $('#entryCard').style.opacity = ed ? 1 : .55; $('#save').disabled = !ed; $('#scale').disabled = !ed;
@@ -928,9 +932,11 @@ async function pageForm(main) {
     const qty = parseFloat(String(st.qty).replace(',', '.'));
     if (!st.typeId) return toast('Выберите вид отхода', true);
     if (!(qty > 0)) { $('#qty').focus(); return toast('Введите вес/объём больше 0', true); }
-    const body = { date: st.date, waste_type_id: st.typeId, product_id: st.productId, qty, method_id: +$('#method').value, photo: st.photo };
+    const body = { date: st.date, waste_type_id: st.typeId, product_id: st.productId, qty, method_id: +$('#method').value, photo: st.photo,
+      photo_ref: st.photoRef || null, prediction_id: st.aiPrediction || null, source: st.photoRef ? 'photo' : undefined };
     const afterSave = () => {
-      resetEdit(); st.qty = ''; st.photo = null; $('#qty').value = ''; $('#photo').value = ''; $('#photoPrev').textContent = T('необязательно');
+      resetEdit(); st.qty = ''; st.photo = null; st.photoRef = null; st.aiPrediction = null; $('#qty').value = ''; $('#qty').placeholder = '0,0'; $('#aiBox').innerHTML = '';
+      $('#photo').value = ''; $('#photoPrev').textContent = T('необязательно');
       setProduct(null); localStorage.removeItem(DKEY); $('#hint').textContent = ''; renderAll();
     };
     const send = async (force) => {
@@ -956,7 +962,7 @@ async function pageForm(main) {
     const badge = src === 'photo' ? `<span class="chip st-accepted">📷 ${T('по фото')} · Claude</span>` : src === 'ai' ? '<span class="chip st-accepted">ИИ · Claude</span>' : `<span class="chip st-draft">${T('по справочнику')}</span>`;
     $('#preview').innerHTML = parsed.length ? `<div class="small muted" style="margin:10px 0 4px">${T('Распознано')} ${badge} — ${T('проверьте и сохраните')}:</div>
       ${parsed.map((p, i) => `<div class="entry"><div class="t">${p.product ? `<b>${esc(p.product)}</b> → ` : ''}${esc(p.name)}<small>${esc(p.fragment || '')}${p.qty_source === 'estimate' ? ` · <span style="color:var(--amber)">${T('вес оценён на глаз — уточните')}</span>` : p.qty_source === 'scale' ? ` · ⚖ ${T('с табло весов')}` : ''}</small></div>
-        <input data-pq="${i}" value="${p.qty}" inputmode="decimal" style="width:80px;text-align:right"><span class="small">${p.unit}</span><button class="icon-btn" data-px="${i}">✕</button></div>`).join('')}
+        <input data-pq="${i}" value="${p.qty ?? ''}" placeholder="${p.qty_source === 'estimate' ? '≈ ' + fmt(parsed[i].estimate ?? 0, 1) : ''}" inputmode="decimal" style="width:80px;text-align:right" class="${p.qty == null ? 'need' : ''}"><span class="small">${p.unit}</span><button class="icon-btn" data-px="${i}">✕</button></div>`).join('')}
       ${unknown.length ? `<div class="small" style="color:var(--amber)">Не найдено в справочнике: ${unknown.map(esc).join(', ')} — добавьте через «＋ Новый вид»</div>` : ''}
       ${note ? `<div class="small muted" style="margin-top:6px">💬 ${esc(note)}</div>` : ''}
       <button class="btn-lg" id="saveAll" style="margin-top:10px">Сохранить ${parsed.length} ${parsed.length === 1 ? 'запись' : 'записи'}</button>`
@@ -964,9 +970,11 @@ async function pageForm(main) {
     $$('[data-pq]').forEach((x) => x.oninput = () => { parsed[+x.dataset.pq].qty = parseFloat(x.value.replace(',', '.')); });
     $$('[data-px]').forEach((x) => x.onclick = () => { parsed.splice(+x.dataset.px, 1); renderPreview(src, unknown, note); });
     if ($('#saveAll')) $('#saveAll').onclick = async () => {
+      const missing = parsed.filter((p) => !(p.qty > 0));
+      if (missing.length) { $$('[data-pq]').forEach((x) => { if (!(parsed[+x.dataset.pq].qty > 0)) x.classList.add('need'); }); return toast(T('Введите вес с весов для каждой позиции'), true); }
       let ok = 0, queued = 0;
       for (const p of parsed) {
-        const body = { date: st.date, waste_type_id: p.waste_type_id, product_id: p.product_id || null, qty: p.qty, method_id: p.method_id, source: src === 'photo' ? 'photo' : 'voice', photo_ref: parsedPhoto, client_id: uid() };
+        const body = { date: st.date, waste_type_id: p.waste_type_id, product_id: p.product_id || null, qty: p.qty, method_id: p.method_id, source: src === 'photo' ? 'photo' : 'voice', photo_ref: parsedPhoto, prediction_id: p.prediction_id || null, client_id: uid() };
         try { const r = await api('/entries', { method: 'POST', body: { ...body, force: true } }); report = r.report; ok++; }
         catch (e) { if (e.offline) { Q.add(body, `${p.product ? p.product + ' → ' : ''}${p.name} — ${fmt(p.qty, 2)} ${p.unit}`); queued++; } else toast(`${p.name}: ${e.message}`, true); }
       }
@@ -1001,20 +1009,46 @@ async function pageForm(main) {
     setProduct(p || null);
   };
   // ---- распознавание по фото (Claude смотрит на отходы или на табло весов)
-  $('#snap').onchange = async (e) => {
+  const pct = (c) => (c == null ? '' : ` · ${T('уверенность')} ${Math.round(c * 100)}%`);
+  // один вид на фото → прямо в поля формы: вид, продукт, вес только с табло; несколько → список ниже
+  function fillFromPhoto(it, r) {
+    st.aiPrediction = it.prediction_id || null; st.photoRef = r.photo_ref; st.photo = null;
+    selectType(it.waste_type_id);
+    if (it.product_id && prodById(it.product_id)) { st.productId = it.product_id; $('#product').value = prodName(prodById(it.product_id)); }
+    const fromScale = it.qty_source === 'scale';
+    st.qty = fromScale ? String(it.qty) : ''; $('#qty').value = st.qty;
+    $('#qty').placeholder = fromScale ? '0,0' : `≈ ${fmt(it.qty, 1)}`;
+    const alts = it.alternatives || [];
+    $('#aiBox').innerHTML = `<div class="ai-box ${it.confidence != null && it.confidence < 0.7 ? 'unsure' : ''}">
+      <div><b>${T('ИИ')}:</b> ${it.product ? esc(it.product) + ' → ' : ''}${esc(it.name)}<span class="small muted">${pct(it.confidence)}</span></div>
+      ${alts.length ? `<div class="small" style="margin-top:4px">${T('Не то? Выберите')}: ${alts.map((a) => `<button type="button" class="chip-alt" data-alt="${a.id}">${esc(a.name)}</button>`).join(' ')}</div>` : ''}
+      <div class="small ${fromScale ? '' : 'warn-text'}" style="margin-top:4px">${fromScale ? `⚖ ${T('Вес прочитан с табло весов')}: <b>${fmt(it.qty, 2)} ${esc(it.unit)}</b> — ${T('проверьте')}`
+        : `⚖ ${T('Табло весов не видно. Вес на глаз')} ≈ ${fmt(it.qty, 1)} ${esc(it.unit)} — ${T('это не сохраняется: введите вес с весов')}`}</div>
+      ${r.note ? `<div class="small muted" style="margin-top:4px">💬 ${esc(r.note)}</div>` : ''}</div>`;
+    $$('[data-alt]').forEach((b) => b.onclick = () => { selectType(+b.dataset.alt); $$('[data-alt]').forEach((x) => x.classList.toggle('on', x === b)); });
+    if (!fromScale) $('#qty').focus();
+    $('#photoPrev').innerHTML = `📷 ${T('фото прикреплено')}`;
+  }
+  async function recognizePhoto(e, busyEl, outEl) {
     const f = e.target.files[0]; if (!f) return;
     if (!navigator.onLine) { e.target.value = ''; return toast(T('Распознавание по фото работает только с интернетом. Фото можно прикрепить к записи ниже'), true); }
     const img = await compressImage(f, 1400); e.target.value = ''; if (!img) return;
-    $('#preview').innerHTML = `<div class="snap-wait"><img src="${img}" alt=""><span>${T('Смотрю на фото…')}</span></div>`;
-    $('#snapBtn').classList.add('disabled');
+    outEl.innerHTML = `<div class="snap-wait"><img src="${img}" alt=""><span>${T('Смотрю на фото…')}</span></div>`;
+    busyEl.classList.add('disabled');
     try {
       const r = await api('/ai/photo', { method: 'POST', body: { photo: img } });
-      parsed = r.items; parsedPhoto = r.photo_ref;
-      if (!parsed.length) { $('#preview').innerHTML = `<div class="small" style="color:var(--amber);margin-top:8px">${esc(r.note || T('Не удалось определить отходы на фото'))}</div>`; return; }
+      outEl.innerHTML = '';
+      if (r.source !== 'ai') { st.photoRef = r.photo_ref; $('#photoPrev').innerHTML = `📷 ${T('фото прикреплено')}`; return toast(r.note || T('ИИ недоступен — выберите вид и вес вручную, фото прикреплено'), true); }
+      if (!r.items.length) { outEl.innerHTML = `<div class="small" style="color:var(--amber);margin-top:8px">${esc(r.note || T('Не удалось определить отходы на фото'))}</div>`; return; }
+      if (r.items.length === 1) return fillFromPhoto(r.items[0], r);
+      parsed = r.items.map((x) => ({ ...x, estimate: x.qty, qty: x.qty_source === 'scale' ? x.qty : null })); parsedPhoto = r.photo_ref;
       renderPreview('photo', [], r.note);
-    } catch (err) { $('#preview').innerHTML = ''; toast(err.message, true); }
-    finally { $('#snapBtn').classList.remove('disabled'); }
-  };
+      $('#preview').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch (err) { outEl.innerHTML = ''; toast(err.message, true); }
+    finally { busyEl.classList.remove('disabled'); }
+  }
+  $('#snap').onchange = (e) => recognizePhoto(e, $('#snapBtn'), $('#preview'));
+  $('#cam').onchange = (e) => recognizePhoto(e, $('#camBtn'), $('#aiBox'));
   // ---- электронные весы (эмулятор устройства; реальные весы шлют POST /api/scale/entries)
   $('#scale').onclick = async () => {
     if (!st.typeId) return toast('Выберите вид отхода и положите его на весы', true);
@@ -1295,6 +1329,12 @@ async function pageRating(main, r) {
   });
 }
 
+// напоминание ответственному: после 15:00 по Алматы, если за сегодня ещё нет записей
+function todayNudge(todayCount) {
+  const h = new Date(Date.now() + 5 * 3600e3).getUTCHours();
+  if (S.user.role !== 'resp' || S.user.demo || todayCount > 0 || h < 15 || new Date(Date.now() + 5 * 3600e3).getUTCDay() === 0) return '';
+  return `<div class="alert alert-amber">⏰ <b>${T('Сегодня ещё нет записей.')}</b> ${T('Взвесьте отходы и внесите до конца смены —')} <a href="#/form">${T('внести')}</a>.</div>`;
+}
 async function pageMe(main) {
   const s = await api('/my-summary');
   const arrow = (c) => c == null ? '<span class="muted">—</span>' : `<span class="${c > 0 ? 'up' : 'down'}">${c > 0 ? '▲' : '▼'} ${fmt(Math.abs(c))}%</span>`;
@@ -1313,6 +1353,7 @@ async function pageMe(main) {
         ${S.user.role === 'personal' ? `<div class="hero-kpi"><div class="label">${T('Выброшено на сумму')}</div><div class="value">≈ ${fmt(s.month.kzt, 0)} ₸</div><div class="sub">${T('за месяц, по ценам продуктов')}</div></div>` : `<div class="hero-kpi"><div class="label">${T('Отчёт за месяц')}</div><div class="value" style="font-size:17px;margin-top:6px">${chip(rep.status, rep.status_ru)}</div><div class="sub">${T('срок — до 5 числа')}</div></div>`}
       </div>
     </section>
+    ${todayNudge(s.today.entries)}
     ${rep.status === 'returned' ? `<div class="alert alert-red"><b>Отчёт возвращён:</b> ${esc(rep.last_comment)} — <a href="#/form">исправить</a></div>` : ''}
     ${s.goal ? goalCard(s.goal) : ''}
     <div class="quick-actions">
@@ -1473,15 +1514,39 @@ async function pageDashboard(main, r) {
 }
 
 // ---------- КОНТРОЛЬ СДАЧИ ----------
+// кто сегодня вносит данные, а кто молчит (для эколога: позвонить, пока день не закончился)
+function activityCard(a) {
+  const silent = a.orgs.filter((o) => !o.today);
+  const row = (o) => `<tr><td><b>${esc(o.short)}</b></td><td class="num">${o.today ? `<span class="badge good">${o.today}</span>` : `<span class="badge warn">0</span>`}</td>
+    <td>${o.last_date ? `${dmy(o.last_date)}${o.daysSilent >= 2 ? ` <span class="badge warn">${o.daysSilent} ${T('дн. без записей')}</span>` : ''}` : `<span class="muted">${T('ещё не вносили')}</span>`}</td>
+    <td class="num">${o.people || `<span class="badge warn">${T('нет сотрудников')}</span>`}</td></tr>`;
+  return `<div class="card"><h2>${T('Сегодня')}, ${dmy(a.today)}: ${T('вносят')} ${a.orgs.length - silent.length} ${T('из')} ${a.orgs.length}</h2>
+    ${silent.length && a.hourAlmaty >= 15 ? `<div class="alert alert-amber">${T('Без записей сегодня')}: ${silent.map((o) => esc(o.short)).join(', ')}. ${T('Напомните ответственным до конца смены.')}</div>` : ''}
+    <div class="table-wrap"><table><thead><tr><th>${esc(S.cfg.orgLabel)}</th><th class="num">${T('Записей сегодня')}</th><th>${T('Последняя запись')}</th><th class="num">${T('Сотрудников')}</th></tr></thead>
+    <tbody>${a.orgs.map(row).join('')}</tbody></table></div></div>`;
+}
+// точность ИИ на пилоте: сколько раз вид угадан, как точно прочитаны весы, насколько врёт оценка «на глаз»
+function accuracyCard(acc) {
+  const p = acc.photo, f = acc.phrase;
+  if (!acc.all.suggested) return `<div class="card"><h3>${T('Точность ИИ')}</h3><p class="muted small">${T('Пока нет распознаваний по фото или фразе за 30 дней.')}</p></div>`;
+  const cell = (v, suf = '%') => (v == null ? '—' : `<b>${v}${suf}</b>`);
+  return `<div class="card"><h3>${T('Точность ИИ за')} ${acc.days} ${T('дн.')}</h3>
+    <div class="table-wrap"><table><thead><tr><th></th><th class="num">${T('Подсказок')}</th><th class="num">${T('Сохранено')}</th><th class="num">${T('Вид угадан')}</th><th class="num">${T('Весы прочитаны верно')}</th><th class="num">${T('Ошибка оценки на глаз')}</th></tr></thead>
+    <tbody><tr><td>📷 ${T('По фото')}</td><td class="num">${p.suggested}</td><td class="num">${p.saved}</td><td class="num">${cell(p.typeAccuracy)}</td><td class="num">${cell(p.scaleAccuracy)}${p.scaleReadings ? ` <span class="small muted">(${p.scaleReadings})</span>` : ''}</td><td class="num">${cell(p.estimateErrorPct)}</td></tr>
+    <tr><td>✍ ${T('Фразой')}</td><td class="num">${f.suggested}</td><td class="num">${f.saved}</td><td class="num">${cell(f.typeAccuracy)}</td><td class="num">—</td><td class="num">—</td></tr></tbody></table></div>
+    <p class="small muted" style="margin-bottom:0">${T('«Вид угадан» — человек сохранил тот же вид, что предложил ИИ. Вес «на глаз» в отчёты не попадает: сотрудник вводит вес с весов, а здесь видно, насколько оценка отличалась бы.')}</p></div>`;
+}
 async function pageControl(main, r) {
   const t = todayIso(); const cur = t.slice(0, 7);
   const period = r.q.period || cur;
-  const [miss, orgs, reports] = await Promise.all([api('/missing?period=' + period), api('/orgs'), api('/reports')]);
+  const [miss, orgs, reports, act, acc] = await Promise.all([api('/missing?period=' + period), api('/orgs'), api('/reports'), api('/activity'), api('/ai/accuracy?days=30').catch(() => null)]);
   const months = []; for (let i = 5; i >= 0; i--) { const d = new Date(+cur.slice(0, 4), +cur.slice(5, 7) - 1 - i, 1); months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`); }
   const st = (o, m) => reports.find((x) => x.org_id === o && x.period === m);
   main.innerHTML = `
     <div class="page-head"><div><h1>${T('Контроль сдачи')}</h1><div class="muted small">Организации без принятого отчёта за период</div></div>
       <div class="field no-print"><input type="month" id="per" value="${esc(period)}"></div></div>
+    ${activityCard(act)}
+    ${acc ? accuracyCard(acc) : ''}
     <div class="card"><h2>${esc(miss.label)}: не сдали — ${miss.orgs.length} из ${orgs.filter((o) => o.active).length}</h2>
       ${miss.orgs.length ? `<div class="table-wrap"><table><thead><tr><th>${esc(S.cfg.orgLabel)}</th><th>Состояние отчёта</th><th>Ответственные</th></tr></thead>
       <tbody>${miss.orgs.map((o) => `<tr><td>${esc(o.name)}</td><td>${chip(o.status === 'нет отчёта' ? 'none' : o.status, o.status_ru)}</td><td class="small">${esc(orgs.find((x) => x.id === o.id)?.responsibles || '')}</td></tr>`).join('')}</tbody></table></div>`

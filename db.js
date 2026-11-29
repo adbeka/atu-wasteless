@@ -12,7 +12,7 @@ const IS_PG = /^postgres(ql)?:\/\//.test(PG_URL);
 const als = new AsyncLocalStorage();
 // таблицы с автоинкрементным id — для них INSERT в Postgres возвращает id
 const ID_TABLES = new Set(['tenants', 'organizations', 'users', 'disposal_methods', 'waste_types', 'reports', 'entries', 'status_history',
-  'scale_devices', 'products', 'production', 'invites']);
+  'scale_devices', 'products', 'production', 'invites', 'ai_predictions']);
 
 function toPg(sql) {
   let i = 0, out = '', q = false;
@@ -263,6 +263,25 @@ CREATE TABLE IF NOT EXISTS photos (
   data BLOB NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ai_predictions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+  org_id INTEGER REFERENCES organizations(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL,                 -- photo | phrase
+  source TEXT NOT NULL,               -- ai | rules
+  photo TEXT,
+  pred_type_id INTEGER,
+  pred_product_id INTEGER,
+  pred_qty REAL,
+  qty_source TEXT,                    -- scale | estimate | text
+  confidence REAL,
+  entry_id INTEGER REFERENCES entries(id),
+  final_type_id INTEGER,
+  final_qty REAL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_pred_tenant ON ai_predictions(tenant_id, created_at);
 CREATE TABLE IF NOT EXISTS auth_tokens (
   token_hash TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id),

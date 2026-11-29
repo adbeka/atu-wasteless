@@ -123,8 +123,11 @@ const PARSE_SYSTEM = `Ты разбираешь фразу сотрудника 
 function validItems(items, types, products) {
   return (items || []).filter((x) => types.some((t) => t.id === +x.waste_type_id) && num(x.qty) > 0).map((x) => {
     const p = products.find((y) => y.id === +x.product_id);
+    const conf = x.confidence == null ? null : Math.max(0, Math.min(1, Number(x.confidence) || 0));
+    const alts = [...new Set((x.alternatives || []).map(Number))].filter((id) => id !== +x.waste_type_id && types.some((t) => t.id === id)).slice(0, 2);
     return { waste_type_id: +x.waste_type_id, product_id: p ? p.id : null, product: p ? p.name : null, qty: Math.round(num(x.qty) * 100) / 100,
-      fragment: x.fragment || '', ...(x.qty_source ? { qty_source: x.qty_source === 'scale' ? 'scale' : 'estimate' } : {}) };
+      fragment: String(x.fragment || '').slice(0, 120), ...(x.qty_source ? { qty_source: x.qty_source === 'scale' ? 'scale' : 'estimate' } : {}),
+      ...(conf != null ? { confidence: Math.round(conf * 100) / 100 } : {}), ...(alts.length ? { alternatives: alts } : {}) };
   });
 }
 const refJson = (types, products) => `Справочник видов: ${JSON.stringify(types.map((t) => ({ id: t.id, name: t.name, unit: t.unit })))}
@@ -146,11 +149,13 @@ async function parse(text, types) {
 }
 
 // ---------- 3. Распознавание по фото: продукт/вид отхода и вес (с табло весов или оценка) ----------
-const PHOTO_SYSTEM = `Ты смотришь на фото с кухни столовой/кафе: пищевые отходы, тара или табло электронных весов.
-Определи, какие отходы на фото, и сопоставь их СТРОГО со справочником видов (по id) и, если возможно, со справочником продуктов (product_id).
-Вес: если на фото видно табло весов — прочитай число (qty_source "scale"); иначе оцени вес на глаз (qty_source "estimate") и будь осторожен.
-Ответ — только JSON без пояснений: {"items":[{"waste_type_id":число,"product_id":число|null,"qty":число,"qty_source":"scale"|"estimate","fragment":"что видно, 3–6 слов"}],"note":"короткий комментарий для сотрудника"}.
-Если на фото нет отходов — {"items":[],"note":"..."}.`;
+const PHOTO_SYSTEM = `Ты смотришь на фото с места взвешивания (кухня столовой или кафе, учебная лаборатория, дом): пищевые отходы в контейнере или на подносе, тара, табло электронных весов.
+1. Вид. Для каждого заметного вида отходов выбери waste_type_id СТРОГО из справочника видов и, если продукт ясен, product_id из справочника продуктов.
+   confidence — от 0 до 1, насколько ты уверен в виде отхода. Если меньше 0.7, укажи в alternatives до двух других подходящих waste_type_id из справочника.
+2. Вес. Если видно табло весов — прочитай число в единице этого вида (кг или л), qty_source "scale". Табло не видно — оцени на глаз, qty_source "estimate": это только подсказка, человек введёт вес с весов.
+Не придумывай: не видишь отходов — items пустой, объясни в note. Люди в кадре не важны, не описывай их.
+Ответ — только JSON без пояснений:
+{"items":[{"waste_type_id":число,"product_id":число|null,"qty":число,"qty_source":"scale"|"estimate","confidence":число,"alternatives":[число],"fragment":"что видно, 3–6 слов"}],"note":"короткий комментарий для сотрудника"}`;
 
 async function photo(dataUrl, types) {
   if (!enabled()) return { items: [], source: 'off', note: 'ИИ не подключён (нет ключа API) — распознавание по фото недоступно, фото можно прикрепить к записи' };

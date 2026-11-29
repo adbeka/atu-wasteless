@@ -359,3 +359,14 @@ label.disabled { pointer-events: none; opacity: .5; }
   .inv-card { border-width: 1.5px; }
   @page { size: A4; margin: 10mm; }
 }
+
+/* камера и результат ИИ в форме */
+.cam-btn { display: flex; gap: 12px; align-items: center; cursor: pointer; background: var(--forest); color: #fff; border-radius: 16px; padding: 14px 16px; margin: 0 0 12px; font-size: 26px; }
+.cam-btn b { display: block; font-size: 16px; } .cam-btn small { display: block; font-size: 12px; opacity: .8; font-weight: 500; }
+.cam-btn:hover { background: var(--forest-2); } .cam-btn.disabled { opacity: .6; pointer-events: none; }
+.ai-box { background: var(--green-soft); border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; font-size: 14px; }
+.ai-box.unsure { background: var(--amber-soft); }
+.warn-text { color: var(--amber); font-weight: 600; }
+.chip-alt { background: #fff; color: var(--ink); border: 1px solid var(--line); border-radius: 99px; padding: 3px 10px; font-size: 12px; font-weight: 700; width: auto; min-height: 0; }
+.chip-alt.on { background: var(--forest); color: #fff; border-color: var(--forest); }
+input.need { border-color: var(--amber) !important; background: var(--amber-soft); }

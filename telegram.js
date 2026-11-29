@@ -6,7 +6,7 @@ const crypto = require('crypto');
 function start(deps) {
   // TELEGRAM_BOT_DISABLED=1 — не запускать бота в этом экземпляре (бот может работать только в одном месте: ноутбук ИЛИ Railway)
   const TOKEN = process.env.TELEGRAM_BOT_DISABLED ? '' : process.env.TELEGRAM_BOT_TOKEN;
-  const { db, A, AI, ACC, savePhoto, getOrCreateReport, reportFull, setStatus, validateEntry, EDITABLE, STATUS_RU, nowIso, buildEntriesXlsx, buildSummaryXlsx } = deps;
+  const { db, A, AI, ACC, savePhoto, logPredictions = async (u, k, r) => r.items, linkPrediction = async () => {}, getOrCreateReport, reportFull, setStatus, validateEntry, EDITABLE, STATUS_RU, nowIso, buildEntriesXlsx, buildSummaryXlsx } = deps;
   const state = { enabled: !!TOKEN, username: null, error: null, webAppUrl: null };
   if (!TOKEN) return { state, notifyReport() {} };
   const FC = require('./forecast');
@@ -115,13 +115,22 @@ function start(deps) {
   const prodNames = async () => Object.fromEntries((await db.prepare('SELECT id, name_kz FROM products').all()).map((p) => [p.id, p.name_kz]));
   const itemLine = (x, u, kzNames = {}) => `• ${x.product ? h((KZ(u) && kzNames[x.product_id]) || x.product) + ' → ' : ''}${h(x.name)} — <b>${fmt(x.qty)} ${x.unit}</b>${x.qty_source === 'estimate' ? ` <i>(${L(u, 'оценка', 'шамамен')})</i>` : ''}`;
   async function askConfirm(chatId, r, types, head, photo, u) {
-    const items = r.items.map((x) => { const t = types.find((y) => y.id === x.waste_type_id); return { ...x, name: t.name, unit: t.unit, method_id: t.default_method_id }; });
+    const all = r.items.map((x) => { const t = types.find((y) => y.id === x.waste_type_id); return { ...x, name: t.name, unit: t.unit, method_id: t.default_method_id }; });
+    // вес «на глаз» по фото не сохраняем: просим точный вес с весов (иначе в отчётах будут выдуманные килограммы)
+    const items = all.filter((x) => x.qty_source !== 'estimate');
+    const est = all.filter((x) => x.qty_source === 'estimate');
     const key = crypto.randomBytes(4).toString('hex');
-    pending.set(String(chatId), { key, items, photo, at: Date.now() });
+    if (items.length) pending.set(String(chatId), { key, items, photo, at: Date.now() });
     const kzN = KZ(u) ? await prodNames() : {};
-    return send(chatId, `${head}, ${A.today().split('-').reverse().join('.')}:\n${items.map((x) => itemLine(x, u, kzN)).join('\n')}${r.unknown?.length ? `\n\n${L(u, 'Не найдено в справочнике', 'Анықтамалықта табылмады')}: ${h(r.unknown.join(', '))}` : ''}${r.note ? `\n\n<i>${h(r.note)}</i>` : ''}${items.some((x) => x.qty_source === 'estimate') ? '\n\n' + L(u, 'Вес оценён по фото — если взвешивали, напишите точный вес фразой.', 'Салмақ фото бойынша бағаланды — өлшеген болсаңыз, нақты салмақты жазыңыз.') : ''}`, {
-      reply_markup: { inline_keyboard: [[{ text: `✅ ${L(u, 'Сохранить', 'Сақтау')} (${items.length})`, callback_data: `save:${key}` }, { text: `✖ ${L(u, 'Отмена', 'Болдырмау')}`, callback_data: `cancel:${key}` }]] },
-    });
+    const nm = (x) => h((KZ(u) && kzN[x.product_id]) || x.product || x.name);
+    const lines = [...items.map((x) => itemLine(x, u, kzN)),
+      ...est.map((x) => `• ${x.product ? nm(x) + ' → ' : ''}${h(x.name)} — <i>${L(u, 'на глаз', 'шамамен')} ≈ ${fmt(x.qty)} ${x.unit}</i>`)];
+    const estHint = est.length ? '\n\n⚖️ ' + L(u, `Вес по фото — только оценка, его не сохраняю. Напишите вес с весов, например: <i>${h(est[0].name.toLowerCase())} ${fmt(est[0].qty)} ${est[0].unit}</i>`,
+      `Фото бойынша салмақ — тек болжам, сақтамаймын. Таразыдағы салмақты жазыңыз, мысалы: <i>${h(est[0].name.toLowerCase())} ${fmt(est[0].qty)} ${est[0].unit}</i>`) : '';
+    const unsure = all.filter((x) => x.confidence != null && x.confidence < 0.7);
+    const unsureHint = unsure.length ? '\n\n❓ ' + L(u, 'Не уверен в виде отхода — проверьте. Если не так, напишите фразой правильный вид и вес.', 'Қалдық түріне сенімді емеспін — тексеріңіз.') : '';
+    return send(chatId, `${head}, ${A.today().split('-').reverse().join('.')}:\n${lines.join('\n')}${r.unknown?.length ? `\n\n${L(u, 'Не найдено в справочнике', 'Анықтамалықта табылмады')}: ${h(r.unknown.join(', '))}` : ''}${r.note ? `\n\n<i>${h(r.note)}</i>` : ''}${unsureHint}${estHint}`,
+      items.length ? { reply_markup: { inline_keyboard: [[{ text: `✅ ${L(u, 'Сохранить', 'Сақтау')} (${items.length})`, callback_data: `save:${key}` }, { text: `✖ ${L(u, 'Отмена', 'Болдырмау')}`, callback_data: `cancel:${key}` }]] } } : {});
   }
   async function onPhoto(chatId, u, m) {
     const ph = m.photo[m.photo.length - 1];
@@ -131,12 +140,15 @@ function start(deps) {
     send(chatId, L(u, '📷 Смотрю на фото…', '📷 Фотоны қарап жатырмын…'));
     const types = await orgTypes(u.org_id);
     const r = await AI.photo(dataUrl, types);
+    const photoName = await savePhoto(dataUrl);
+    if (r.source === 'ai') r.items = await logPredictions(u, 'photo', r, photoName);
     if (!r.items.length) return send(chatId, `${L(u, 'Не удалось определить отходы на фото.', 'Фотода қалдықтарды анықтау мүмкін болмады.')}${r.note ? '\n' + h(r.note) : ''}\n${L(u, 'Напишите фразой, например', 'Сөйлеммен жазыңыз, мысалы')}: <i>${L(u, 'хлеб 3 кг', 'нан 3 кг')}</i>`);
-    return askConfirm(chatId, r, types, L(u, 'Распознано по фото (ИИ)', 'Фото бойынша танылды (ЖИ)'), await savePhoto(dataUrl), u);
+    return askConfirm(chatId, r, types, L(u, 'Распознано по фото (ИИ)', 'Фото бойынша танылды (ЖИ)'), photoName, u);
   }
   async function onText(chatId, u, text) {
     const types = await orgTypes(u.org_id);
     const r = await AI.parse(text, types);
+    r.items = await logPredictions(u, 'phrase', r);
     if (!r.items.length) return send(chatId, `${L(u, 'Не нашёл, что и сколько. Попробуйте так', 'Не және қанша екенін таппадым. Былай жазып көріңіз')}: <i>${L(u, 'хлеб 0,5 кг', 'нан 0,5 кг')}</i> ${L(u, 'или пришлите фото', 'немесе фото жіберіңіз')}.\n\n${L(u, 'Ваши виды отходов', 'Қалдық түрлеріңіз')}:\n${types.map((t) => '• ' + h(t.name)).join('\n')}`);
     return askConfirm(chatId, r, types, `${L(u, 'Распознано', 'Танылды')}${r.source === 'ai' ? L(u, ' (ИИ)', ' (ЖИ)') : ''}`, null, u);
   }
@@ -147,8 +159,9 @@ function start(deps) {
       if (typeof v === 'string') { errors.push(`${x.name}: ${v}`); continue; }
       rep = await getOrCreateReport(u.org_id, date.slice(0, 7));
       if (!EDITABLE.includes(rep.status)) { errors.push(`Отчёт за месяц в статусе «${STATUS_RU[rep.status]}» — запись заблокирована`); break; }
-      await db.prepare("INSERT INTO entries (report_id, date, waste_type_id, qty, method_id, user_id, created_at, source, product_id, photo) VALUES (?,?,?,?,?,?,?,'telegram',?,?)")
+      const ins = await db.prepare("INSERT INTO entries (report_id, date, waste_type_id, qty, method_id, user_id, created_at, source, product_id, photo) VALUES (?,?,?,?,?,?,?,'telegram',?,?)")
         .run(rep.id, date, v.w.id, v.qty, x.method_id, u.id, nowIso(), x.product_id || null, photo || null);
+      await linkPrediction(u, x.prediction_id, Number(ins.lastInsertRowid), v.w.id, v.qty);
       ok++;
     }
     return { ok, errors, rep };
