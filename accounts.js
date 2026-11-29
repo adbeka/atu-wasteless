@@ -3,10 +3,10 @@
 const crypto = require('crypto');
 const { db, hashPassword, nowIso } = require('./db');
 const REF = require('./reference');
+const EMAIL = require('./emailcheck');
 
 const ROLES = ['resp', 'reviewer', 'admin', 'manager'];
 const ROLE_RU = { resp: 'Ответственное лицо', reviewer: 'Проверяющий', admin: 'Администратор', manager: 'Руководство', personal: 'Личный аккаунт' };
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 class AccountError extends Error {}
 const fail = (msg) => { throw new AccountError(msg); };
@@ -19,9 +19,9 @@ function checkPasswordRules(pw) {
 }
 async function checkNewUser({ full_name, email, password }, { skipPassword = false } = {}) {
   const name = String(full_name || '').trim();
-  const mail = String(email || '').trim().toLowerCase();
+  const mail = EMAIL.normalize(email);
   if (name.length < 2) fail('Укажите имя');
-  if (!EMAIL_RE.test(mail)) fail('Укажите корректный e-mail');
+  const bad = await EMAIL.emailError(mail); if (bad) fail(bad);
   if (!skipPassword) checkPasswordRules(password);
   if (await db.prepare('SELECT id FROM users WHERE lower(email)=?').get(mail)) fail('Пользователь с таким e-mail уже зарегистрирован — войдите');
   return { name: name.slice(0, 80), mail };
@@ -102,4 +102,5 @@ async function joinByInvite(b) {
   });
 }
 
-module.exports = { AccountError, ROLES, ROLE_RU, checkPasswordRules, createCompany, createPersonal, createInvite, inviteInfo, joinByInvite };
+async function checkEmail(mail) { const bad = await EMAIL.emailError(mail); if (bad) fail(bad); }
+module.exports = { checkEmail, AccountError, ROLES, ROLE_RU, checkPasswordRules, createCompany, createPersonal, createInvite, inviteInfo, joinByInvite };

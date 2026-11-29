@@ -7,7 +7,7 @@
     "start": "node --no-warnings server.js",
     "seed": "node --no-warnings seed.js",
     "tunnel": "cloudflared tunnel --url http://localhost:3000",
-    "test": "node tests/api.test.js && node tests/pilot.test.js && node tests/security.test.js && node tests/twofa.test.js"
+    "test": "node tests/email.test.js && node tests/api.test.js && node tests/pilot.test.js && node tests/security.test.js && node tests/twofa.test.js"
   },
   "keywords": [],
   "author": "",

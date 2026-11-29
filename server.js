@@ -344,7 +344,7 @@ app.put('/api/me/profile', auth(), async (req, res) => {
   if (name.length < 2) return bad(res, 'Укажите имя');
   const email = String(b.email ?? req.user.email).trim().toLowerCase();
   if (email !== req.user.email.toLowerCase()) {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return bad(res, 'Укажите корректный e-mail');
+    try { await ACC.checkEmail(email); } catch (e) { return accountErr(res, e); }
     if (await db.prepare('SELECT id FROM users WHERE lower(email)=? AND id<>?').get(email, req.user.id)) return bad(res, 'Этот e-mail уже занят');
   }
   const changed = email !== req.user.email.toLowerCase();
@@ -536,8 +536,8 @@ app.post('/api/users', auth('admin'), async (req, res) => {
   const { full_name, email, password, role, org_id } = req.body || {};
   if (!full_name || !email || !password || !role) return bad(res, 'Заполните имя, e-mail, пароль и роль');
   const err = await checkRoleOrg(req, role, org_id); if (err) return bad(res, err);
-  try { ACC.checkPasswordRules(password); } catch (e) { return accountErr(res, e); }
   const mail = String(email).trim().toLowerCase();
+  try { ACC.checkPasswordRules(password); await ACC.checkEmail(mail); } catch (e) { return accountErr(res, e); }
   if (await db.prepare('SELECT id FROM users WHERE lower(email)=?').get(mail)) return bad(res, 'Пользователь с таким e-mail уже есть');
   const r = await db.prepare('INSERT INTO users (tenant_id, full_name, email, pass_hash, role, org_id, created_at) VALUES (?,?,?,?,?,?,?)')
     .run(T(req), String(full_name).trim(), mail, hashPassword(password), role, role === 'resp' ? +org_id : null, nowIso());
@@ -580,13 +580,13 @@ app.get('/api/invites', auth('admin'), async (req, res) => {
 });
 app.post('/api/invites', auth('admin'), async (req, res) => {
   try {
+    const to = String(req.body?.email || '').trim().toLowerCase();
+    if (to) await ACC.checkEmail(to); // сначала адрес, чтобы не плодить лишние приглашения
     const r = await ACC.createInvite(req.user, req.body || {});
     const url = `${publicUrl(req)}/app#/join?code=${r.code}`;
     // по желанию — отправить ссылку на e-mail сотрудника
     let mailed = null;
-    const to = String(req.body?.email || '').trim().toLowerCase();
     if (to) {
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(to)) return bad(res, 'Укажите корректный e-mail сотрудника');
       const cfg = await REF.getSettings(T(req));
       mailed = await MAIL.sendTemplate('invite', to, { company: cfg.company, role: ACC.ROLE_RU[req.body.role], inviter: req.user.full_name, url })
         .then((x) => x.sent).catch((e) => { console.error('[mail] invite:', e.message); return false; });
