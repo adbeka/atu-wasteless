@@ -23,6 +23,7 @@ const FC = require('./forecast');
 const REF = require('./reference');
 const ACC = require('./accounts');
 const MAIL = require('./mailer');
+const SEC = require('./security');
 
 const PORT = Number(process.env.PORT || 3000);
 const UPLOADS = process.env.UPLOADS_DIR || path.join(__dirname, 'data', 'uploads');
@@ -40,10 +41,11 @@ for (const m of ['get', 'post', 'put', 'delete']) {
 }
 // за прокси (cloudflared локально, Railway в облаке) https и внешний адрес берутся из X-Forwarded-*
 app.set('trust proxy', process.env.RAILWAY_ENVIRONMENT || process.env.TRUST_PROXY ? 1 : 'loopback');
+app.disable('x-powered-by');
+app.use(SEC.headers);       // CSP, HSTS, запрет встраивания в чужие сайты, nosniff
+app.use(SEC.sameOrigin);    // изменяющие запросы — только со своего сайта (CSRF)
 app.use(express.json({ limit: '6mb' }));
 app.use((req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'same-origin');
   if (req.secure && BOT.setWebAppUrl) { const host = req.get('host') || ''; if (host && !/^(localhost|127\.)/.test(host)) BOT.setWebAppUrl(`https://${host}`); }
   next();
 });
@@ -64,6 +66,8 @@ const ENTRY_ROLES = ['resp', 'personal']; // кто вносит взвешив�
 const isEntry = (u) => ENTRY_ROLES.includes(u.role);
 const bad = (res, msg, code = 400, extra = {}) => res.status(code).json({ error: msg, ...extra });
 const SESSION_DAYS = 30;
+setInterval(() => db.prepare('DELETE FROM sessions WHERE created_at < ?').run(new Date(Date.now() - SESSION_DAYS * 864e5).toISOString())
+  .catch((e) => console.error('[sessions] очистка:', e.message)), 6 * 3600e3).unref();
 
 // ---------- auth ----------
 function parseCookies(req) {
@@ -88,6 +92,7 @@ app.use(async (req, _res, next) => {
     next();
   } catch (e) { next(e); }
 });
+app.use(SEC.rateLimit);     // частота запросов: IP, ИИ и фото на пользователя
 // роль 'resp' в списке пропускает и личный аккаунт: у обоих одинаковый сценарий ввода
 const auth = (...roles) => (req, res, next) => {
   if (!req.user) return res.status(401).json({ error: 'Требуется вход в систему' });
@@ -120,6 +125,7 @@ function tooMany(key) {
   const LIMITS = { mail: 8, reg: 10, forgot: 3, forgotip: 20, verify: 3 }; // писем — не чаще 3 за 15 минут
   return a.length >= (LIMITS[key.split(':')[0]] ?? 40);
 }
+const DUMMY_HASH = hashPassword(crypto.randomBytes(12).toString('hex'));
 const failAttempt = (key) => attempts.set(key, [...(attempts.get(key) || []), Date.now()]);
 setInterval(() => { const now = Date.now(); for (const [k, a] of attempts) if (!a.some((t) => now - t < 15 * 60e3)) attempts.delete(k); }, 10 * 60e3).unref();
 
@@ -128,6 +134,8 @@ app.post('/api/login', async (req, res) => {
   const kIp = 'ip:' + req.ip, kMail = 'mail:' + email;
   if (tooMany(kIp) || tooMany(kMail)) return bad(res, 'Слишком много попыток входа. Попробуйте через 15 минут.', 429);
   const u = await db.prepare(`SELECT u.* FROM users u JOIN tenants t ON t.id=u.tenant_id WHERE lower(u.email) = ? AND u.active = 1 AND t.kind <> 'demo'`).get(email);
+  // для несуществующего адреса тоже считаем хэш — по времени ответа нельзя узнать, есть ли такой пользователь
+  if (!u) checkPassword(String(req.body?.password || ''), DUMMY_HASH);
   if (!u || !checkPassword(String(req.body?.password || ''), u.pass_hash)) { failAttempt(kIp); failAttempt(kMail); return bad(res, 'Неверный e-mail или пароль', 401); }
   await startSession(res, u.id, req);
   res.json({ ok: true });
@@ -594,12 +602,10 @@ app.post('/api/reports/:id/return', auth('reviewer', 'admin'), async (req, res) 
 // ---------- записи (взвешивания) ----------
 // фото храним в базе (таблица photos): переживают деплой, не нужен отдельный диск. Сжатое фото — ~100–300 КБ.
 async function savePhoto(dataUrl) {
-  const m = /^data:image\/(jpeg|png|webp);base64,(.+)$/.exec(dataUrl || '');
-  if (!m) return null;
-  const buf = Buffer.from(m[2], 'base64');
-  if (buf.length > 4.5 * 1024 * 1024) return null;
-  const name = `${crypto.randomBytes(10).toString('hex')}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`;
-  await db.prepare('INSERT INTO photos (name, mime, data, created_at) VALUES (?,?,?,?)').run(name, `image/${m[1]}`, buf, nowIso());
+  const img = SEC.parseImage(dataUrl); // только настоящие JPEG/PNG/WebP до 4,5 МБ — по первым байтам файла
+  if (!img) return null;
+  const name = `${crypto.randomBytes(10).toString('hex')}.${img.type === 'jpeg' ? 'jpg' : img.type}`;
+  await db.prepare('INSERT INTO photos (name, mime, data, created_at) VALUES (?,?,?,?)').run(name, `image/${img.type}`, img.buf, nowIso());
   return name;
 }
 // фото, загруженные для распознавания, но так и не привязанные к записи, удаляем через сутки
@@ -675,7 +681,12 @@ app.get('/api/photo/:name', auth(), async (req, res) => {
   const e = await db.prepare('SELECT r.org_id, o.tenant_id FROM entries e JOIN reports r ON r.id=e.report_id JOIN organizations o ON o.id=r.org_id WHERE e.photo=?').get(name);
   if (!e || e.tenant_id !== T(req) || (isEntry(req.user) && e.org_id !== req.user.org_id)) return res.status(404).end();
   const ph = await db.prepare('SELECT mime, data FROM photos WHERE name=?').get(name);
-  if (ph) { res.setHeader('Content-Type', ph.mime); res.setHeader('Cache-Control', 'private, max-age=86400'); return res.send(Buffer.from(ph.data)); }
+  if (ph) {
+    res.setHeader('Content-Type', /^image\/(jpeg|png|webp)$/.test(ph.mime) ? ph.mime : 'application/octet-stream');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox"); // файл — только картинка, никаких скриптов
+    res.setHeader('Content-Disposition', 'inline'); res.setHeader('Cache-Control', 'private, max-age=86400');
+    return res.send(Buffer.from(ph.data));
+  }
   const file = path.join(UPLOADS, name); // старые фото с диска
   if (fs.existsSync(file)) return res.sendFile(file);
   res.status(404).end();
@@ -856,11 +867,12 @@ app.post('/api/ai/parse', auth('resp'), async (req, res) => {
 // распознавание по фото: продукт/вид и вес (табло весов или оценка); фото сохраняется и привязывается к записям
 app.post('/api/ai/photo', auth('resp'), async (req, res) => {
   const name = await savePhoto(req.body?.photo);
-  if (!name) return bad(res, 'Приложите фото (JPEG/PNG, до 4 МБ)');
+  if (!name) return bad(res, 'Приложите фото: JPEG, PNG или WebP до 4 МБ');
   photoRefs.set(name, { userId: req.user.id, at: Date.now() });
   const types = await orgTypes(req.user.org_id);
   try {
-    const r = await AI.photo(req.body.photo, types);
+    const img = SEC.parseImage(req.body.photo); // в ИИ уходит файл с его настоящим типом
+    const r = await AI.photo(`data:image/${img.type};base64,${img.buf.toString('base64')}`, types);
     const items = r.source === 'ai' ? await logPredictions(req.user, 'photo', r, name) : r.items;
     res.json({ ...r, items: withNames(items, types), photo_ref: name });
   } catch (e) { bad(res, e.message); }
@@ -1055,8 +1067,11 @@ app.post('/api/admin/backup-now', auth('admin'), platformOnly, async (_req, res)
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 // общий обработчик ошибок: в ответ — без подробностей, подробности — в лог
 app.use((err, req, res, _next) => {
-  console.error(`[${req.method} ${req.originalUrl}]`, err);
   if (res.headersSent) return;
+  // ошибки разбора запроса (слишком большой, битый JSON) — это ошибка клиента, не сервера
+  if (err.type === 'entity.too.large' || err.status === 413) return res.status(413).json({ error: 'Слишком большой запрос (фото — до 4 МБ)' });
+  if (err.type === 'entity.parse.failed' || err.status === 400) return res.status(400).json({ error: 'Некорректный запрос' });
+  console.error(`[${req.method} ${req.originalUrl}]`, err);
   res.status(500).json({ error: 'Внутренняя ошибка сервера. Попробуйте ещё раз.' });
 });
 

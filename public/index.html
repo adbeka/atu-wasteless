@@ -18,18 +18,8 @@
 </head>
 <body>
   <div id="app"></div>
-  <script>
-    // SDK Telegram грузим только при запуске из бота (?tg=1), чтобы обычный сайт не зависел от telegram.org
-    if (/[?&]tg=1/.test(location.search)) document.write('<script src="https://telegram.org/js/telegram-web-app.js"><\/script>');
-  </script>
-  <script>
-    // внутри Telegram: разворачиваем на весь экран и красим шапку в цвет бренда
-    (function () { var tg = window.Telegram && window.Telegram.WebApp; if (!tg || !tg.initData) return;
-      document.documentElement.classList.add('in-tg'); tg.ready(); tg.expand();
-      try { tg.setHeaderColor('#15275a'); tg.setBackgroundColor('#f4f6fa'); } catch (e) {}
-      // Telegram кладёт служебные параметры в #hash — возвращаем адрес нашего роутера
-      if (/tgWebApp/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search + '#/me'); })();
-  </script>
+  <script src="boot.js"></script>
+  <script src="boot-tg.js"></script>
   <script src="vendor/chart.js"></script>
   <script src="vendor/anime.min.js"></script>
   <script src="app.js"></script>

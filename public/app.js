@@ -326,9 +326,11 @@ async function telegramCard(el) {
 }
 // блок «Заключение»: числа считают правила, ИИ формулирует; без ключа — текст по правилам
 async function loadConclusion(el, qs) {
+  if (!el) return; // страница уже сменилась
   el.innerHTML = '<p class="muted small">Формирую заключение…</p>';
   try {
     const c = await api('/ai/conclusion?' + qs);
+    if (!el.isConnected) return;
     el.innerHTML = `<div style="margin-bottom:6px">${c.source === 'ai' ? '<span class="chip tag-ai">сформулировано ИИ · Claude</span>' : '<span class="chip st-draft">по правилам системы</span>'}
       ${c.reason ? `<span class="small muted"> ${esc(c.reason)}</span>` : ''}</div><div class="text">${esc(c.text)}</div>
       <p class="small muted" style="margin-bottom:0">Все числа в заключении посчитаны системой по данным реестра; ИИ не добавляет новых цифр.</p>`;
@@ -393,6 +395,8 @@ async function route() {
   try { await fn(main, r); animateIn(main); } catch (e) { main.innerHTML = `<div class="alert alert-red">${esc(e.message)}</div>`; if (e.status === 401) { S.user = null; route(); } }
 }
 window.addEventListener('hashchange', route);
+// кнопки печати (без встроенных обработчиков — их запрещает политика безопасности CSP)
+document.addEventListener('click', (e) => { if (e.target.closest('[data-print]')) window.print(); });
 
 const ICONS = {
   leaf: '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>',
@@ -456,6 +460,9 @@ function animateLogin() {
     b.onmouseleave = () => anime({ targets: b.querySelector('.role-go'), translateX: 0, duration: 250, easing: 'easeOutQuad' });
   });
 }
+// логотип АТУ — у компании АТУ и в демо (пилот); у остальных компаний только Wasteless
+const isAtu = () => !!S.user && (S.user.tenant_kind === 'demo' || /АТУ|ATU|Алматинск\S* технологическ/i.test(`${S.user.tenant_name || ''} ${S.cfg?.company || ''}`));
+const ATU_LOGO = (h = 26) => `<img src="atu-logo.jpg" alt="Almaty Technological University" class="atu-logo" style="height:${h}px">`;
 const LOGO = `<div class="logo"><svg viewBox="0 0 24 24">${ICONS.leaf}</svg></div>`;
 const NAV_ICON = { profile: 'user', plan: 'chef', eco: 'cup', rating: 'trophy', me: 'leaf', form: 'edit', 'my-reports': 'list', dashboard: 'chart', reports: 'check', registry: 'db', summary: 'file', control: 'alert', admin: 'gear' };
 const initials = (n) => String(n).split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
@@ -469,6 +476,7 @@ function shell(page) {
   <div class="layout">
     <aside class="sidebar">
       <div class="brand">${LOGO}<div><b>${esc(S.cfg.systemName)}</b><small>${esc(S.user.role === 'personal' ? T('Личный учёт') : S.cfg.company)}</small></div></div>
+      ${isAtu() ? `<div class="side-atu">${ATU_LOGO(24)}</div>` : ''}
       <div class="nav-group">${S.user.role === 'resp' ? esc(S.user.org_short || '') : S.user.role === 'personal' ? esc(T('Моя кухня')) : esc(S.cfg.industryLabel)}</div>
       <nav class="side-nav">${navHtml}</nav>
       <div class="side-foot">
@@ -517,6 +525,7 @@ const authShell = (inner) => {
         ${feat('check', T('Команда и отчёты'), T('приглашения сотрудников, роли, проверка и единый реестр'))}
         ${feat('leaf', T('Для себя'), T('домашний учёт: тенге, CO₂ и недельная сводка в Telegram'))}
       </div>
+      <div class="pilot-chip"><span>${T('Пилот')}</span>${ATU_LOGO(28)}</div>
     </section>
     <section class="login-form"><div class="login-card">${inner}</div></section>
   </div>`;
@@ -696,7 +705,7 @@ async function pageCards(main) {
   const activeOrgs = orgs.filter((o) => o.active);
   const missing = activeOrgs.filter((o) => !resp.some((i) => i.org_short === o.short));
   const card = (i) => `<div class="inv-card">
-      <div class="inv-head"><div class="logo"><svg viewBox="0 0 24 24">${ICONS.leaf}</svg></div><div><b>Wasteless</b><small>${esc(S.cfg.company)}</small></div></div>
+      <div class="inv-head"><div class="logo"><svg viewBox="0 0 24 24">${ICONS.leaf}</svg></div><div><b>Wasteless</b><small>${esc(S.cfg.company)}</small></div>${isAtu() ? `<span style="margin-left:auto">${ATU_LOGO(22)}</span>` : ''}</div>
       <div class="inv-org">${esc(i.org_short || '')}</div>
       <div class="inv-body"><img src="${i.qr}" alt="QR">
         <ol>
@@ -1119,7 +1128,7 @@ async function pageReport(main, r) {
     <div class="page-head"><div><a href="#/${staff ? 'reports' : 'my-reports'}" class="small no-print">← к списку</a>
       <h1>${esc(rep.org_name)}</h1><div>Отчёт за <b>${monthName(rep.period)}</b> ${chip(rep.status, rep.status_ru)}
       ${rep.reviewer_name ? `<span class="small muted"> · проверяющий: ${esc(rep.reviewer_name)}</span>` : ''}</div></div>
-      <div class="row no-print">${!staff && rep.editable ? `<a class="btn" href="#/form">Редактировать в форме</a>` : ''}<button class="btn-light" onclick="print()">Печать / PDF</button></div></div>
+      <div class="row no-print">${!staff && rep.editable ? `<a class="btn" href="#/form">Редактировать в форме</a>` : ''}<button class="btn-light" data-print>Печать / PDF</button></div></div>
     ${rep.status === 'returned' ? `<div class="alert alert-red"><b>Возвращено на доработку:</b> ${esc(rep.last_comment)}</div>` : ''}
     ${canDecide ? `<div class="card no-print" style="border:2px solid var(--green)"><h3>Решение по отчёту</h3>
       <div class="field"><label>Комментарий (обязателен при возврате)</label><textarea id="cmt" rows="2" placeholder="Что нужно исправить…"></textarea></div>
@@ -1427,7 +1436,7 @@ async function pageSummary(main, r) {
   const s = await api(`/summary?kind=${kind}&value=${value}`);
   main.innerHTML = `
     <div class="page-head"><div><h1>${T('Сводный отчёт')}</h1><div class="muted small">По организациям и видам отходов · только принятые данные</div></div>
-      <div class="row no-print"><a class="btn" href="/api/summary.xlsx?kind=${kind}&value=${encodeURIComponent(value)}">⇩ Скачать Excel</a><button class="btn-light" onclick="print()">Печать / PDF</button></div></div>
+      <div class="row no-print"><a class="btn" href="/api/summary.xlsx?kind=${kind}&value=${encodeURIComponent(value)}">⇩ Скачать Excel</a><button class="btn-light" data-print>Печать / PDF</button></div></div>
     <div class="card no-print"><div class="tabs">${[['month', 'Месяц'], ['quarter', 'Квартал'], ['year', 'Год']].map(([k, l]) => `<button data-k="${k}" class="${k === kind ? 'active' : ''}">${l}</button>`).join('')}</div>
       <div class="field" style="max-width:280px;margin:0"><select id="val">${opts.map(([v, l]) => `<option value="${v}" ${v === value ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
     <div class="card"><h2>Сводный отчёт по пищевым отходам университетского комплекса АО «АТУ» — ${esc(s.label)}</h2>
@@ -1589,7 +1598,7 @@ async function pageAdmin(main, r) {
       const q = await api(`/orgs/${b.dataset.qr}/qr`); const o = orgs.find((x) => x.id === +b.dataset.qr);
       modal(`<div style="text-align:center"><h2>${esc(o.short)}</h2><p class="small muted">Наклейте на месте взвешивания — QR открывает форму организации на смартфоне</p>
         <img src="${q.dataUrl}" style="width:100%;max-width:300px"><p class="small"><a href="${esc(q.url)}" target="_blank">${esc(q.url)}</a></p>
-        <div class="row" style="justify-content:center"><button onclick="print()">Печать</button><button class="btn-light" data-close>Закрыть</button></div></div>`);
+        <div class="row" style="justify-content:center"><button data-print>Печать</button><button class="btn-light" data-close>Закрыть</button></div></div>`);
     });
   }
   if (tab === 'users') {

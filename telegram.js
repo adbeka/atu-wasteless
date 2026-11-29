@@ -136,7 +136,10 @@ function start(deps) {
     const ph = m.photo[m.photo.length - 1];
     const f = await api('getFile', { file_id: ph.file_id });
     const r0 = await fetch(`https://api.telegram.org/file/bot${TOKEN}/${f.file_path}`, { signal: AbortSignal.timeout(30000) });
-    const dataUrl = 'data:image/jpeg;base64,' + Buffer.from(await r0.arrayBuffer()).toString('base64');
+    const raw = Buffer.from(await r0.arrayBuffer());
+    const kind = require('./security').imageType(raw);
+    if (!kind || raw.length > 4.5 * 1024 * 1024) return send(chatId, L(u, 'Это не похоже на фото (JPEG/PNG/WebP до 4 МБ).', 'Бұл фотоға ұқсамайды (JPEG/PNG/WebP, 4 МБ дейін).'));
+    const dataUrl = `data:image/${kind};base64,` + raw.toString('base64');
     send(chatId, L(u, '📷 Смотрю на фото…', '📷 Фотоны қарап жатырмын…'));
     const types = await orgTypes(u.org_id);
     const r = await AI.photo(dataUrl, types);
