@@ -1033,6 +1033,25 @@ app.post('/api/production', auth('resp'), async (req, res) => {
 });
 
 if (process.env.MAIL_TEST_ENDPOINT && !MAIL.enabled()) app.get('/api/_test/mail', (_req, res) => res.json(MAIL.last));
+// ---------- ежедневная резервная копия (03:00 по Алматы) → Telegram владельцу платформы ----------
+const BACKUP = { last_at: null, ok: null, error: null, chats: 0, bytes: 0 };
+async function runBackup(reason) {
+  if (!BOT.sendBackup) { BACKUP.ok = false; BACKUP.error = 'Telegram-бот не запущен'; return; }
+  try {
+    const r = await BOT.sendBackup();
+    Object.assign(BACKUP, { last_at: nowIso(), ok: r.chats > 0, error: r.chats ? null : 'Некому отправить: привяжите Telegram к аккаунту из PLATFORM_ADMINS', chats: r.chats, bytes: r.bytes });
+    console.log(`[backup] ${reason}: ${(r.bytes / 1024).toFixed(0)} КБ → ${r.chats} чат(а)`);
+  } catch (e) { Object.assign(BACKUP, { last_at: nowIso(), ok: false, error: e.message }); console.error('[backup] ошибка:', e.message); }
+}
+let backupDay = null;
+setInterval(() => {
+  const now = new Date(Date.now() + 5 * 3600e3); const day = now.toISOString().slice(0, 10);
+  if (now.getUTCHours() === 3 && backupDay !== day && !process.env.NO_BACKUP) { backupDay = day; runBackup('ежедневная'); }
+}, 5 * 60e3).unref();
+// состояние копий — только владельцу платформы
+app.get('/api/admin/backup-status', auth('admin'), platformOnly, async (_req, res) => res.json({ ...BACKUP, recipients: BOT.backupChats ? (await BOT.backupChats()).length : 0 }));
+app.post('/api/admin/backup-now', auth('admin'), platformOnly, async (_req, res) => { await runBackup('по запросу'); res.json(BACKUP); });
+
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 // общий обработчик ошибок: в ответ — без подробностей, подробности — в лог
 app.use((err, req, res, _next) => {

@@ -247,10 +247,10 @@ ${L(u, 'Мимо полигона', 'Полигонға емес')}: ${fmt(st.di
 <b>${L(u, 'Топ-3', 'Топ-3')}:</b>
 ${top || L(u, 'нет данных', 'дерек жоқ')}${orgs}`;
   }
-  async function sendDocument(chatId, buf, filename, caption) {
+  async function sendDocument(chatId, buf, filename, caption, type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
     const fd = new FormData();
     fd.append('chat_id', String(chatId)); fd.append('caption', caption); fd.append('parse_mode', 'HTML');
-    fd.append('document', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), filename);
+    fd.append('document', new Blob([buf], { type }), filename);
     const r = await fetch(`https://api.telegram.org/bot${TOKEN}/sendDocument`, { method: 'POST', body: fd, signal: AbortSignal.timeout(60000) });
     const j = await r.json(); if (!j.ok) throw new Error(j.description);
   }
@@ -279,6 +279,33 @@ ${top || L(u, 'нет данных', 'дерек жоқ')}${orgs}`;
     });
   }
 
+  // ---------- резервная копия базы владельцу платформы ----------
+  const PLATFORM = () => new Set(String(process.env.PLATFORM_ADMINS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean));
+  async function backupChats() {
+    const chats = new Set(String(process.env.BACKUP_TG_CHAT || '').split(',').map((x) => x.trim()).filter(Boolean));
+    const admins = [...PLATFORM()];
+    if (admins.length) for (const u of await db.prepare(`SELECT tg_chat_id FROM users WHERE tg_chat_id IS NOT NULL AND active=1 AND lower(email) IN (${admins.map(() => '?').join(',')})`).all(...admins)) chats.add(String(u.tg_chat_id));
+    return [...chats];
+  }
+  // отправить копию: файл .json.gz до 45 МБ (лимит Telegram для ботов — 50 МБ); больше — без содержимого фото
+  async function sendBackup(onlyChat) {
+    const B = require('./backup');
+    let r = await B.dump({ withPhotos: true }); let noPhotos = false;
+    if (r.buffer.length > 45 * 1024 * 1024) { r = await B.dump({ withPhotos: false }); noPhotos = true; }
+    const chats = onlyChat ? [String(onlyChat)] : await backupChats();
+    const c = r.counts;
+    const caption = `🗄 <b>Резервная копия Wasteless</b> · ${r.created_at.slice(0, 16).replace('T', ' ')} UTC
+${(r.buffer.length / 1024).toFixed(0)} КБ · компаний ${c.tenants ?? 0}, пользователей ${c.users ?? 0}, записей ${c.entries ?? 0}, фото ${c.photos ?? 0}${noPhotos ? ' (без содержимого фото — файл слишком большой)' : ''}
+Восстановление: <code>node backup.js restore файл</code> в пустую базу.`;
+    for (const chat of chats) await sendDocument(chat, r.buffer, `wasteless-backup-${r.created_at.slice(0, 10)}.json.gz`, caption, 'application/gzip');
+    return { chats: chats.length, bytes: r.buffer.length, counts: c };
+  }
+  async function onBackupCmd(chatId, u) {
+    if (!PLATFORM().has(String(u.email).toLowerCase())) return send(chatId, 'Резервные копии получает только владелец платформы (PLATFORM_ADMINS).');
+    await api('sendChatAction', { chat_id: chatId, action: 'upload_document' }).catch(() => {});
+    try { await sendBackup(chatId); } catch (e) { send(chatId, 'Не удалось сделать копию: ' + h(e.message)); }
+  }
+
   async function onMessage(m) {
     if (m.chat?.type && m.chat.type !== 'private') return; // бот работает только в личных чатах
     const chatId = m.chat.id; const text = (m.text || m.caption || '').trim();
@@ -299,6 +326,7 @@ ${top || L(u, 'нет данных', 'дерек жоқ')}${orgs}`;
     if (/^\/week|^\/неделя/i.test(text)) return send(chatId, await periodText(u, 'week'));
     if (/^\/quarter|^\/квартал/i.test(text)) return send(chatId, await periodText(u, 'quarter'));
     if (/^\/report|^\/отч[её]т/i.test(text)) return onReport(chatId, u).catch((e) => send(chatId, 'Не удалось сформировать отчёт: ' + h(e.message)));
+    if (/^\/backup/i.test(text)) return onBackupCmd(chatId, u);
     if (!isEntry(u)) return send(chatId, HELP_STAFF);
     if (/^\/itogi|^\/итоги/i.test(text)) return send(chatId, await totalsText(u));
     if (/^\/plan|^\/план|^\/жоспар/i.test(text)) return onPlan(chatId, u);
@@ -397,7 +425,7 @@ ${top || L(u, 'нет данных', 'дерек жоқ')}${orgs}`;
     catch (e) { state.webAppUrl = null; console.error('[tg] menu button:', e.message); }
   }
   setTimeout(() => { if (process.env.PUBLIC_URL) setWebAppUrl(process.env.PUBLIC_URL.replace(/\/$/, '')); }, 3000);
-  return { state, notifyReport: safeNotify, setWebAppUrl, openAppButton: () => state.webAppUrl };
+  return { state, notifyReport: safeNotify, setWebAppUrl, openAppButton: () => state.webAppUrl, sendBackup, backupChats };
 }
 
 module.exports = { start };
