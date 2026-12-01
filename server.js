@@ -148,7 +148,7 @@ app.post('/api/login', async (req, res) => {
   const u = await db.prepare(`SELECT u.* FROM users u JOIN tenants t ON t.id=u.tenant_id WHERE lower(u.email) = ? AND u.active = 1 AND t.kind <> 'demo'`).get(email);
   // для несуществующего адреса тоже считаем хэш — по времени ответа нельзя узнать, есть ли такой пользователь
   if (!u) checkPassword(String(req.body?.password || ''), DUMMY_HASH);
-  if (!u || !checkPassword(String(req.body?.password || ''), u.pass_hash)) { failAttempt(kIp); failAttempt(kMail); return bad(res, 'Неверный e-mail или пароль', 401); }
+  if (!u || !checkPassword(String(req.body?.password || ''), u.pass_hash)) { failAttempt(kIp); failAttempt(kMail); return bad(res, 'Неверный логин или пароль', 401); }
   if (u.totp_enabled) return res.json({ otp: true, ticket: otpTicket(u.id, 'password') }); // пароль верный — нужен код из приложения
   await startSession(res, u.id, req);
   res.json({ ok: true });
@@ -238,7 +238,7 @@ app.post('/api/logout', async (req, res) => {
 const accountErr = (res, e) => { if (e instanceof ACC.AccountError) return bad(res, e.message); throw e; };
 // ---------- письма: подтверждение e-mail и сброс пароля ----------
 const sha = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
-const realEmail = (e) => !/@(telegram\.wasteless|wasteless\.demo)$/.test(String(e));
+const realEmail = (e) => /@/.test(String(e)) && !/@(telegram\.wasteless|wasteless\.demo)$/.test(String(e)); // логин без @ — писем не шлём
 async function issueToken(userId, kind, email, ttlMs) {
   const token = crypto.randomBytes(32).toString('base64url');
   await db.prepare('DELETE FROM auth_tokens WHERE user_id=? AND kind=? AND used_at IS NULL').run(userId, kind);
@@ -344,8 +344,8 @@ app.put('/api/me/profile', auth(), async (req, res) => {
   if (name.length < 2) return bad(res, 'Укажите имя');
   const email = String(b.email ?? req.user.email).trim().toLowerCase();
   if (email !== req.user.email.toLowerCase()) {
-    try { await ACC.checkEmail(email); } catch (e) { return accountErr(res, e); }
-    if (await db.prepare('SELECT id FROM users WHERE lower(email)=? AND id<>?').get(email, req.user.id)) return bad(res, 'Этот e-mail уже занят');
+    try { await ACC.checkLogin(email); } catch (e) { return accountErr(res, e); }
+    if (await db.prepare('SELECT id FROM users WHERE lower(email)=? AND id<>?').get(email, req.user.id)) return bad(res, 'Этот логин уже занят');
   }
   const changed = email !== req.user.email.toLowerCase();
   await db.prepare(`UPDATE users SET full_name=?, email=?${changed ? ', email_verified=0' : ''} WHERE id=?`).run(name.slice(0, 80), email, req.user.id);
@@ -534,11 +534,11 @@ app.get('/api/users', auth('admin'), async (req, res) => res.json(await db.prepa
   FROM users u LEFT JOIN organizations o ON o.id=u.org_id WHERE u.tenant_id=? ORDER BY u.role, u.id`).all(T(req))));
 app.post('/api/users', auth('admin'), async (req, res) => {
   const { full_name, email, password, role, org_id } = req.body || {};
-  if (!full_name || !email || !password || !role) return bad(res, 'Заполните имя, e-mail, пароль и роль');
+  if (!full_name || !email || !password || !role) return bad(res, 'Заполните имя, логин, пароль и роль');
   const err = await checkRoleOrg(req, role, org_id); if (err) return bad(res, err);
   const mail = String(email).trim().toLowerCase();
-  try { ACC.checkPasswordRules(password); await ACC.checkEmail(mail); } catch (e) { return accountErr(res, e); }
-  if (await db.prepare('SELECT id FROM users WHERE lower(email)=?').get(mail)) return bad(res, 'Пользователь с таким e-mail уже есть');
+  try { ACC.checkPasswordRules(password); await ACC.checkLogin(mail); } catch (e) { return accountErr(res, e); }
+  if (await db.prepare('SELECT id FROM users WHERE lower(email)=?').get(mail)) return bad(res, 'Такой логин уже занят');
   const r = await db.prepare('INSERT INTO users (tenant_id, full_name, email, pass_hash, role, org_id, created_at) VALUES (?,?,?,?,?,?,?)')
     .run(T(req), String(full_name).trim(), mail, hashPassword(password), role, role === 'resp' ? +org_id : null, nowIso());
   res.json({ id: Number(r.lastInsertRowid) });
@@ -941,7 +941,7 @@ app.post('/api/telegram/webapp-login', async (req, res) => {
 });
 app.post('/api/telegram/unlink', auth(), async (req, res) => {
   const u = await db.prepare('SELECT email FROM users WHERE id=?').get(req.user.id);
-  if (/@telegram\.wasteless$/.test(u.email)) return bad(res, 'Сначала задайте e-mail и пароль в профиле — иначе в аккаунт будет не войти');
+  if (/@telegram\.wasteless$/.test(u.email)) return bad(res, 'Сначала задайте логин и пароль в профиле — иначе в аккаунт будет не войти');
   await db.prepare('UPDATE users SET tg_chat_id=NULL WHERE id=?').run(req.user.id); res.json({ ok: true });
 });
 

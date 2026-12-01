@@ -8,7 +8,7 @@
     "seed": "node --no-warnings seed.js",
     "tunnel": "cloudflared tunnel --url http://localhost:3000",
     "test:mail": "node tests/mail.test.js",
-    "test": "node tests/email.test.js && node tests/api.test.js && node tests/pilot.test.js && node tests/security.test.js && node tests/twofa.test.js"
+    "test": "node tests/email.test.js && node tests/api.test.js && node tests/login.test.js && node tests/pilot.test.js && node tests/security.test.js && node tests/twofa.test.js"
   },
   "keywords": [],
   "author": "",

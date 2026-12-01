@@ -69,5 +69,13 @@ async function emailError(mail) {
   return null;
 }
 const normalize = (e) => String(e || '').trim().toLowerCase();
+// логин: e-mail или простое имя для входа (латиница/кириллица, цифры, . _ -; можно телефон с +)
+const USERNAME = /^\+?[\p{L}\p{N}][\p{L}\p{N}._-]{2,39}$/u;
+async function loginError(login) {
+  if (!login) return 'Укажите логин';
+  if (login.includes('@')) return emailError(login);
+  if (!USERNAME.test(login)) return 'Логин: от 3 до 40 символов — буквы, цифры, точка, дефис или _ (например erlan.povar)';
+  return null;
+}
 
-module.exports = { emailError, formatError, domainAcceptsMail, normalize };
+module.exports = { loginError, emailError, formatError, domainAcceptsMail, normalize };

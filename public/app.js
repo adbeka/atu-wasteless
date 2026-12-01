@@ -22,6 +22,12 @@ const PIE_COLORS = ['#3459a0', '#3459a0', '#7fa0e0', '#b9cbee', '#e0b100', '#f2d
 // ---------- i18n (рус / қаз) ----------
 const I18N = {
   kz: {
+    'Логин': 'Логин',
+    'Логин или e-mail': 'Логин немесе e-mail',
+    'например erlan.povar или ваш e-mail': 'мысалы erlan.povar немесе e-mail',
+    'например erlan.povar': 'мысалы erlan.povar',
+    'Укажите логин или e-mail аккаунта.': 'Аккаунттың логинін немесе e-mail-ін көрсетіңіз.',
+    'придумайте логин, чтобы входить с компьютера': 'компьютерден кіру үшін логин ойлап табыңыз',
     'Сколько готовить': 'Қанша дайындау керек',
     'Прогноз спроса по блюдам: тот же день недели за': 'Тағамдар бойынша сұраныс болжамы: соңғы',
     'нед.': 'апта',
@@ -491,7 +497,7 @@ function shell(page) {
     <div style="min-width:0">
       <header class="topbar"><div class="brand">${LOGO}<div><b>${esc(S.user.role === 'personal' ? 'Wasteless' : S.user.org_short || S.cfg.systemName)}</b></div></div>
         ${lang(true)}<a class="btn-ghost-light" href="#/profile" title="${T('Профиль')}" style="display:inline-flex;align-items:center;padding:8px">${icon('user')}</a><button class="btn-ghost-light" data-logout title="${T('Выйти')}">${icon('out')}</button></header>
-      ${S.cfg.mail && !S.user.demo && !S.user.email_verified && !/@telegram\.wasteless$/.test(S.user.email) && !S.verifyHidden ? `<div class="verify-bar">✉️ ${T('Подтвердите e-mail')} <b>${esc(S.user.email)}</b> — ${T('ссылка в письме.')} <a href="#" id="vResend">${T('Отправить ещё раз')}</a> <button class="icon-btn" id="vHide" title="${T('Скрыть')}">✕</button></div>` : ''}
+      ${S.cfg.mail && !S.user.demo && !S.user.email_verified && /@/.test(S.user.email) && !/@telegram\.wasteless$/.test(S.user.email) && !S.verifyHidden ? `<div class="verify-bar">✉️ ${T('Подтвердите e-mail')} <b>${esc(S.user.email)}</b> — ${T('ссылка в письме.')} <a href="#" id="vResend">${T('Отправить ещё раз')}</a> <button class="icon-btn" id="vHide" title="${T('Скрыть')}">✕</button></div>` : ''}
       ${S.user.role === 'admin' && !S.user.demo && !S.user.totp_enabled && page !== 'profile' ? `<div class="verify-bar">🔐 ${T('Защитите аккаунт администратора:')} <a href="#/profile">${T('включите двухфакторный вход')}</a></div>` : ''}
       ${S.user.demo ? `<div class="demo-bar">👀 ${T('Демо-режим: только просмотр.')} <a href="#" id="demoReg">${T('Создать свой аккаунт бесплатно')} →</a></div>` : ''}
       <main></main>
@@ -535,7 +541,7 @@ const authShell = (inner) => {
     <section class="login-form"><div class="login-card">${inner}</div></section>
   </div>`;
 };
-const consentNote = () => `<p class="small muted" style="margin:8px 0 12px">${T('Регистрируясь, вы соглашаетесь на обработку имени и e-mail для работы сервиса (Закон РК «О персональных данных и их защите»). Данные компании видны только её сотрудникам.')}</p>`;
+const consentNote = () => `<p class="small muted" style="margin:8px 0 12px">${T('Регистрируясь, вы соглашаетесь на обработку имени и логина для работы сервиса (Закон РК «О персональных данных и их защите»). Данные компании видны только её сотрудникам.')}</p>`;
 const pwField = (name = 'password', label = 'Пароль') => `<div class="field"><label>${T(label)} <span class="muted small">(${T('от 8 символов, буквы и цифры')})</span></label>
   <div class="pw-row"><input name="${name}" type="password" minlength="8" autocomplete="new-password" required><button type="button" class="icon-btn" data-eye title="${T('Показать')}">👁</button></div></div>`;
 const bindEyes = (root = document) => $$('[data-eye]', root).forEach((b) => b.onclick = () => { const i = b.previousElementSibling; i.type = i.type === 'password' ? 'text' : 'password'; });
@@ -549,7 +555,7 @@ async function renderLogin(r, tab = r.page === 'register' ? 'register' : 'login'
         <div class="seg" role="tablist"><span class="seg-pill"></span>
           <button type="button" data-seg="login">${T('Вход')}</button><button type="button" data-seg="register">${T('Регистрация')}</button></div>
         <form id="lf" data-pane="login">
-          <div class="field"><label>E-mail</label><input name="email" type="email" autocomplete="username" required></div>
+          <div class="field"><label>${T('Логин или e-mail')}</label><input name="email" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required></div>
           <div class="field"><label>${T('Пароль')}</label><div class="pw-row"><input name="password" type="password" autocomplete="current-password" required><button type="button" class="icon-btn" data-eye>👁</button></div></div>
           <button class="btn-lg">${T('Войти')}</button>
           <p class="small" style="text-align:center;margin:10px 0 0"><a href="#" id="forgot">${T('Забыли пароль?')}</a></p>
@@ -566,7 +572,7 @@ async function renderLogin(r, tab = r.page === 'register' ? 'register' : 'login'
               <div class="field"><label>${T('Первое подразделение')}</label><input name="org_name" placeholder="${T('напр. Кафе на Абая или Столовая корпус 1')}"></div>
             </div>
             <div class="field"><label>${T('Ваше имя')}</label><input name="full_name" autocomplete="name" required></div>
-            <div class="field"><label>E-mail</label><input name="email" type="email" autocomplete="email" required></div>
+            <div class="field"><label>${T('Логин')} <span class="muted small">— ${T('например erlan.povar или ваш e-mail')}</span></label><input name="email" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required></div>
             ${pwField()}
             ${consentNote()}
             <button class="btn-lg" id="rfBtn">${T('Создать аккаунт')}</button>
@@ -617,8 +623,8 @@ async function renderLogin(r, tab = r.page === 'register' ? 'register' : 'login'
     catch (err) { toast(err.message, true); } finally { $('#rfBtn') && ($('#rfBtn').disabled = false); }
   };
   $('#forgot').onclick = (e) => { e.preventDefault(); modal(`<h2>${T('Восстановление пароля')}</h2>
-    <p class="small muted">${T('Укажите e-mail аккаунта — пришлём ссылку для нового пароля. Ссылка действует 1 час.')}</p>
-    <form id="fg"><div class="field"><label>E-mail</label><input name="email" type="email" required value="${esc($('#lf [name=email]').value)}"></div>
+    <p class="small muted">${T('Укажите логин или e-mail аккаунта.')}</p>
+    <form id="fg"><div class="field"><label>${T('Логин или e-mail')}</label><input name="email" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required value="${esc($('#lf [name=email]').value)}"></div>
       <button class="btn-lg">${T('Отправить ссылку')}</button></form>
     <div id="fgRes"></div>
     <p class="small muted" style="margin-top:12px">${T('Не приходит письмо? Сотруднику пароль может задать администратор компании. Личный аккаунт с Telegram — войдите через мини-приложение бота без пароля.')}</p>`, (m) => {
@@ -700,7 +706,7 @@ async function renderJoin(r) {
     <p class="muted">${T('Роль')}: <b>${esc(T(inv.role_ru))}</b>${inv.org ? ` · ${esc(inv.org)}` : ''}</p>
     <form id="jf">
       <div class="field"><label>${T('Ваше имя')}</label><input name="full_name" autocomplete="name" required></div>
-      <div class="field"><label>E-mail</label><input name="email" type="email" autocomplete="email" required></div>
+      <div class="field"><label>${T('Логин')} <span class="muted small">— ${T('например erlan.povar или ваш e-mail')}</span></label><input name="email" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required></div>
       ${pwField()}${consentNote()}
       <button class="btn-lg">${T('Присоединиться')}</button>
     </form>
@@ -741,7 +747,7 @@ async function pageCards(main) {
       <div class="inv-body"><img src="${i.qr}" alt="QR">
         <ol>
           <li><b>Отсканируйте QR</b> камерой телефона<br><span class="kz">QR-кодты телефон камерасымен сканерлеңіз</span></li>
-          <li><b>Введите имя, e-mail и пароль</b> — один раз<br><span class="kz">Атыңызды, e-mail мен құпиясөзді енгізіңіз — бір рет</span></li>
+          <li><b>Введите имя, придумайте логин и пароль</b> — один раз<br><span class="kz">Атыңызды енгізіп, логин мен құпиясөз ойлап табыңыз — бір рет</span></li>
           <li><b>Каждый раз после взвешивания:</b> «Ввод» → вид отхода → вес → «Сохранить». Можно фразой: «очистки 12 кг»<br><span class="kz">Әр өлшеуден кейін: «Енгізу» → қалдық түрі → салмақ → «Сақтау»</span></li>
           <li><b>В конце месяца</b> — «Отправить на проверку»<br><span class="kz">Ай соңында — «Тексеруге жіберу»</span></li>
         </ol></div>
@@ -828,7 +834,7 @@ async function pageProfile(main) {
     <div class="grid g2">
       <div class="card"><h3>${T('Данные')}</h3><form id="pf">
         <div class="field"><label>${T('Имя')}</label><input name="full_name" value="${esc(S.user.full_name)}" required></div>
-        <div class="field"><label>E-mail ${tgOnly ? '' : S.user.email_verified ? `<span class="badge good">${T('подтверждён')}</span>` : `<span class="badge warn">${T('не подтверждён')}</span>`}</label><input name="email" type="email" value="${tgOnly ? '' : esc(S.user.email)}" placeholder="${tgOnly ? T('добавьте e-mail, чтобы входить с компьютера') : ''}" required></div>
+        <div class="field"><label>${T('Логин')} ${tgOnly || !S.cfg.mail || !/@/.test(S.user.email) ? '' : S.user.email_verified ? `<span class="badge good">${T('подтверждён')}</span>` : `<span class="badge warn">${T('не подтверждён')}</span>`}</label><input name="email" type="text" autocapitalize="none" spellcheck="false" value="${tgOnly ? '' : esc(S.user.email)}" placeholder="${tgOnly ? T('придумайте логин, чтобы входить с компьютера') : ''}" required></div>
         <button>${T('Сохранить')}</button></form></div>
       <div class="card"><h3>${tgOnly ? T('Задать пароль') : T('Сменить пароль')}</h3><form id="pw">
         ${tgOnly ? '' : `<div class="field"><label>${T('Текущий пароль')}</label><input name="current" type="password" autocomplete="current-password" required></div>`}
@@ -1707,12 +1713,12 @@ async function pageAdmin(main, r) {
             <td><button class="btn-sm btn-light" data-icopy="${esc(i.url)}">${T('Копировать')}</button> <button class="btn-sm icon-btn" data-idel="${i.id}" title="${T('Отозвать')}">✕</button></td></tr>`).join('')}</tbody></table></div>` : ''}
       </div>
       <div class="card"><h3>${T('Создать пользователя вручную')}</h3><form id="f" class="row">
-        <div class="field"><label>${T('Имя')}</label><input name="full_name" required></div><div class="field"><label>E-mail</label><input name="email" type="email" required></div>
+        <div class="field"><label>${T('Имя')}</label><input name="full_name" required></div><div class="field"><label>${T('Логин')}</label><input name="email" type="text" autocapitalize="none" spellcheck="false" placeholder="${T('например erlan.povar')}" required></div>
         <div class="field"><label>${T('Пароль')}</label><input name="password" required minlength="8" placeholder="${T('от 8 символов, буквы и цифры')}"></div>
         <div class="field"><label>${T('Роль')}</label><select name="role">${COMPANY_ROLES.map(([k, v]) => `<option value="${k}">${T(v)}</option>`).join('')}</select></div>
         <div class="field"><label>${esc(S.cfg.orgLabel)} (для ответственного)</label><select name="org_id"><option value="">—</option>${orgs.map((o) => `<option value="${o.id}">${esc(o.short)}</option>`).join('')}</select></div>
         <button>Создать</button></form></div>
-      <div class="card"><div class="table-wrap"><table><thead><tr><th>Имя пользователя</th><th>E-mail</th><th>Роль</th><th>${esc(S.cfg.orgLabel)}</th><th>Активен</th></tr></thead>
+      <div class="card"><div class="table-wrap"><table><thead><tr><th>Имя пользователя</th><th>${T('Логин')}</th><th>Роль</th><th>${esc(S.cfg.orgLabel)}</th><th>Активен</th></tr></thead>
       <tbody>${users.map((u) => `<tr><td>${esc(u.full_name)}${u.tg ? ' <span title="Telegram">✈</span>' : ''}${u.tfa ? ' <span class="badge good" title="Двухфакторный вход">2FA</span>' : ''}</td><td>${esc(u.email)}<div><button class="btn-sm btn-light" data-reset="${u.id}" style="margin-top:4px">${T('Новый пароль')}</button>${u.tfa && u.id !== S.user.id ? ` <button class="btn-sm btn-light" data-reset2fa="${u.id}" style="margin-top:4px">${T('Сбросить 2FA')}</button>` : ''}</div></td>
         <td><select data-role="${u.id}">${COMPANY_ROLES.map(([k, v]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${T(v)}</option>`).join('')}</select></td>
         <td><select data-org="${u.id}"><option value="">—</option>${orgs.map((o) => `<option value="${o.id}" ${u.org_id === o.id ? 'selected' : ''}>${esc(o.short)}</option>`).join('')}</select></td>

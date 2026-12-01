@@ -21,9 +21,9 @@ async function checkNewUser({ full_name, email, password }, { skipPassword = fal
   const name = String(full_name || '').trim();
   const mail = EMAIL.normalize(email);
   if (name.length < 2) fail('Укажите имя');
-  const bad = await EMAIL.emailError(mail); if (bad) fail(bad);
+  const bad = await EMAIL.loginError(mail); if (bad) fail(bad);
   if (!skipPassword) checkPasswordRules(password);
-  if (await db.prepare('SELECT id FROM users WHERE lower(email)=?').get(mail)) fail('Пользователь с таким e-mail уже зарегистрирован — войдите');
+  if (await db.prepare('SELECT id FROM users WHERE lower(email)=?').get(mail)) fail('Такой логин уже занят — придумайте другой или войдите');
   return { name: name.slice(0, 80), mail };
 }
 const insertUser = async (tenantId, name, mail, passHash, role, orgId, extra = {}) => Number((await db.prepare(
@@ -103,4 +103,5 @@ async function joinByInvite(b) {
 }
 
 async function checkEmail(mail) { const bad = await EMAIL.emailError(mail); if (bad) fail(bad); }
-module.exports = { checkEmail, AccountError, ROLES, ROLE_RU, checkPasswordRules, createCompany, createPersonal, createInvite, inviteInfo, joinByInvite };
+async function checkLogin(login) { const bad = await EMAIL.loginError(login); if (bad) fail(bad); }
+module.exports = { checkLogin, checkEmail, AccountError, ROLES, ROLE_RU, checkPasswordRules, createCompany, createPersonal, createInvite, inviteInfo, joinByInvite };

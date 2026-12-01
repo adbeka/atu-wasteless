@@ -201,7 +201,7 @@ ${full.totals.byType.slice(0, 6).map((t) => `• ${h(t.name)} — ${fmt(t.qty)} 
       answer('Готово');
       await done('🏠 Личный аккаунт создан.');
       const kb = appButton(u);
-      return send(chatId, `${help(u)}\n\n<i>${L(u, 'Чтобы входить и с компьютера, задайте e-mail и пароль в приложении: Профиль.', 'Компьютерден кіру үшін қосымшада e-mail мен құпиясөз орнатыңыз: Профиль.')}</i>`, kb ? { reply_markup: { inline_keyboard: [kb] } } : {});
+      return send(chatId, `${help(u)}\n\n<i>${L(u, 'Чтобы входить и с компьютера, задайте логин и пароль в приложении: Профиль.', 'Компьютерден кіру үшін қосымшада логин мен құпиясөз орнатыңыз: Профиль.')}</i>`, kb ? { reply_markup: { inline_keyboard: [kb] } } : {});
     }
     const u = await userByChat(chatId);
     if (!u) return answer('Аккаунт не подключён');

@@ -154,7 +154,7 @@ async function seedDemo() {
       const dim = new Date(+ym.slice(0, 4), month, 0).getDate();
       for (let d = 1; d <= dim; d++) {
         const ds = `${ym}-${String(d).padStart(2, '0')}`;
-        if (ds >= todayIso) break; // текущий месяц — до вчерашнего дня
+        if (ds > todayIso) break; // текущий месяц — по сегодняшний день (иначе 1-го числа демо пустое)
         const wd = new Date(ds + 'T00:00:00').getDay();
         if (o.days === 'work6' && wd === 0) continue;
         if (o.days === 'lab' && !(summer ? [3] : [2, 4, 5]).includes(wd)) continue;
